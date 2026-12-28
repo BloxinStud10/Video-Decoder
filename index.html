@@ -5,28 +5,44 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Video → Frames + MP3</title>
 <style>
-  :root { --bg:#14161a; --card:#1d2026; --fg:#e8eaed; --mut:#9aa0a6; --acc:#4f8cff; --bd:#2c3038; }
-  @media (prefers-color-scheme: light) { :root { --bg:#f4f5f7; --card:#fff; --fg:#1b1d21; --mut:#6b7280; --bd:#dcdfe4; } }
+  :root { --bg:#14161a; --card:#1d2026; --fg:#e8eaed; --mut:#9aa0a6; --acc:#4f8cff; --btn:#2f6fe0; --bd:#2c3038; --err:#ff6b6b; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f4f5f7; --card:#fff; --fg:#1b1d21; --mut:#5f6672; --acc:#1f5fd0; --bd:#dcdfe4; --err:#c62828; } }
   * { box-sizing:border-box; }
-  body { margin:0; padding:16px; background:var(--bg); color:var(--fg); font:15px/1.4 system-ui,sans-serif; }
+  [hidden] { display:none !important; }
+  body { margin:0; padding:16px 16px 0; background:var(--bg); color:var(--fg); font:15px/1.4 system-ui,sans-serif; }
   main { max-width:560px; margin:0 auto; display:grid; gap:12px; }
   h1 { font-size:18px; margin:0; }
+  h2 { font-size:15px; margin:0 0 10px; }
   header { display:flex; align-items:center; justify-content:space-between; gap:8px; }
-  a.nav { color:var(--acc); text-decoration:none; font-size:14px; }
-  .card { background:var(--card); border:1px solid var(--bd); border-radius:10px; padding:12px; }
-  .grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
-  label { display:grid; gap:4px; font-size:12px; color:var(--mut); }
-  input[type=number], input[type=file] { width:100%; padding:8px; border-radius:6px; border:1px solid var(--bd); background:var(--bg); color:var(--fg); font-size:14px; }
-  label.chk { display:flex; align-items:center; gap:8px; font-size:14px; color:var(--fg); }
-  button { padding:10px 14px; border:0; border-radius:8px; background:var(--acc); color:#fff; font-size:15px; cursor:pointer; }
-  button.sec { background:var(--bd); color:var(--fg); }
+  a.nav { color:var(--acc); text-decoration:none; font-size:14px; padding:8px 0; }
+  .card { background:var(--card); border:1px solid var(--bd); border-radius:10px; padding:12px; min-width:0; }
+  fieldset { border:0; margin:0; padding:0; min-width:0; display:grid; gap:12px; }
+  fieldset:disabled .card { opacity:.6; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; align-items:end; }
+  .full { grid-column:1 / -1; }
+  label { display:grid; gap:4px; font-size:13px; color:var(--mut); }
+  input[type=number], select { width:100%; height:42px; padding:8px; border-radius:6px; border:1px solid var(--bd); background:var(--bg); color:var(--fg); font-size:16px; }
+  label.chk { display:flex; align-items:center; gap:8px; min-height:36px; font-size:15px; color:var(--fg); }
+  label.chk input { width:18px; height:18px; margin:0; flex:none; }
+  button, .btn { display:inline-block; padding:11px 14px; border:0; border-radius:8px; background:var(--btn); color:#fff; font:inherit; text-align:center; text-decoration:none; cursor:pointer; }
+  .sec { background:var(--bd); color:var(--fg); }
   button:disabled { opacity:.5; cursor:default; }
-  .row { display:flex; gap:8px; flex-wrap:wrap; }
-  progress { width:100%; height:10px; }
-  #info, #log { font-size:12px; color:var(--mut); white-space:pre-wrap; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .row > .grow { flex:1; }
+  .pick input { position:absolute; width:1px; height:1px; opacity:0; }
+  .pick:focus-within, :focus-visible { outline:2px solid var(--acc); outline-offset:2px; }
+  summary { cursor:pointer; padding:6px 0; }
+  .note { font-size:13px; color:var(--mut); overflow-wrap:anywhere; }
+  .mt { margin-top:10px; }
+  #pv { display:block; width:100%; max-height:50vh; object-fit:contain; border-radius:6px; background:#000; image-rendering:pixelated; }
+  #bar { width:100%; height:10px; display:block; }
+  #more { white-space:pre-wrap; }
+  .bottom { position:sticky; bottom:0; margin:0 -16px; padding:10px 16px calc(10px + env(safe-area-inset-bottom)); background:var(--bg); border-top:1px solid var(--bd); display:grid; gap:8px; }
+  .bottom button { width:100%; }
+  #log:empty { display:none; }
+  #log.err { color:var(--err); }
   /* kept paintable (not display:none) so iOS Safari can decode/draw frames in the seek fallback */
   video { position:fixed; left:0; top:0; width:1px; height:1px; opacity:0; pointer-events:none; }
-  a.dl { display:inline-block; padding:8px 12px; border-radius:8px; background:var(--bd); color:var(--fg); text-decoration:none; font-size:14px; }
 </style>
 </head>
 <body>
@@ -36,79 +52,109 @@
     <a class="nav" href="library.html">Library →</a>
   </header>
 
-  <div class="card">
-    <label>Choose from Files / Downloads (mp4, webm, mov…)
-      <input type="file" id="fileAny">
-    </label>
-    <label style="margin-top:8px">Or pick from Photo gallery
-      <input type="file" id="file" accept="video/*">
-    </label>
-    <div id="info"></div>
+  <fieldset id="form">
+    <div class="card">
+      <h2>1. Video</h2>
+      <div class="row">
+        <label class="btn sec pick grow">Files<input type="file" id="fileAny"></label>
+        <label class="btn sec pick grow">Gallery<input type="file" id="file" accept="video/*"></label>
+      </div>
+      <div id="info" class="note mt">mp4, mov, webm or mkv</div>
+      <div id="pvBox" class="mt" hidden>
+        <canvas id="pv"></canvas>
+        <div class="row mt">
+          <button type="button" id="pvGo" class="sec">Preview</button>
+          <label class="chk"><input type="checkbox" id="pvSnd"> Sound</label>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>2. Settings</h2>
+      <div class="grid">
+        <label class="full">Quality
+          <select id="preset">
+            <option value="128,20">Small (128 px, 20 fps)</option>
+            <option value="192,30">Medium (192 px, 30 fps)</option>
+            <option value="256,40" selected>High (256 px, 40 fps)</option>
+            <option value="">Custom</option>
+          </select>
+        </label>
+        <label>Width (px)<input type="number" id="width" value="256" min="8" max="1920" inputmode="numeric"></label>
+        <label>FPS<input type="number" id="fps" value="40" min="1" max="120" step="any" inputmode="decimal"></label>
+        <label>Start (s)<input type="number" id="start" value="0" min="0" step="any" inputmode="decimal"></label>
+        <label>End (s, 0 = full)<input type="number" id="end" value="0" min="0" step="any" inputmode="decimal"></label>
+        <label class="full">Frame format
+          <select id="fmt">
+            <option value="1" selected>RGB (normal)</option>
+            <option value="2">RGB565 (smaller, fewer colors)</option>
+            <option value="3">DCT, MP4-style (smallest, lossy)</option>
+            <option value="0">RGBA (keeps alpha, biggest)</option>
+          </select>
+        </label>
+      </div>
+      <label class="chk mt"><input type="checkbox" id="audio" checked> Extract audio (MP3)</label>
+
+      <details>
+        <summary>More settings</summary>
+        <div class="grid">
+          <label id="tolBox">Tolerance (0 = lossless)<input type="number" id="tol" value="2" min="0" max="255" inputmode="numeric"></label>
+          <label id="qBox" hidden>DCT step (up = smaller)<input type="number" id="qstep" value="6" min="1" max="64" inputmode="numeric"></label>
+          <label>Keyframe every (frames)<input type="number" id="keyEvery" value="40" min="1" max="1000" inputmode="numeric"></label>
+          <label>Max frames (0 = no limit)<input type="number" id="maxFrames" value="0" min="0" inputmode="numeric"></label>
+          <label>Max part size (MB)<input type="number" id="partMB" value="20" min="1" max="500" inputmode="numeric"></label>
+          <label>MP3 bitrate (kbps)<input type="number" id="bitrate" value="128" min="32" max="320" step="32" inputmode="numeric"></label>
+        </div>
+        <label class="chk mt"><input type="checkbox" id="mono"> Mono audio</label>
+        <label class="chk"><input type="checkbox" id="lz4" checked> LZ4 compress frames</label>
+        <label class="chk"><input type="checkbox" id="zip" checked> Make a ZIP</label>
+        <button type="button" id="reset" class="sec mt">Reset settings</button>
+      </details>
+      <div id="est" class="note mt"></div>
+    </div>
+  </fieldset>
+
+  <div class="card" id="res" hidden>
+    <h2>3. Download</h2>
+    <div class="row" id="outMain"></div>
+    <details id="outBox">
+      <summary>Separate files</summary>
+      <div class="row" id="out"></div>
+    </details>
+    <details>
+      <summary>Details</summary>
+      <div id="more" class="note"></div>
+    </details>
   </div>
 
-  <div class="card">
-    <div class="grid">
-      <label>Width (px)<input type="number" id="width" value="256" min="8" max="1920"></label>
-      <label>Output FPS<input type="number" id="fps" value="40" min="1" max="120" step="0.01"></label>
-      <label>Start (s)<input type="number" id="start" value="0" min="0" step="0.1"></label>
-      <label>End (s, 0 = full)<input type="number" id="end" value="0" min="0" step="0.1"></label>
-      <label>Max frames (0 = no limit)<input type="number" id="maxFrames" value="0" min="0"></label>
-      <label>MP3 bitrate (kbps)<input type="number" id="bitrate" value="128" min="32" max="320" step="32"></label>
-      <label>Pixel tolerance (0 = lossless, 0–255)<input type="number" id="tol" value="2" min="0" max="255" step="1"></label>
-      <label>Keyframe every (frames)<input type="number" id="keyEvery" value="40" min="1" max="1000"></label>
-      <label>Max part size (MB)<input type="number" id="partMB" value="20" min="1" max="500"></label>
-      <label>DCT quant step (higher = smaller)<input type="number" id="qstep" value="6" min="1" max="64" step="1"></label>
-    </div>
-    <div class="row" style="margin-top:10px">
-      <label class="chk"><input type="checkbox" id="audio" checked> Extract audio</label>
-      <label class="chk"><input type="checkbox" id="mono"> Mono audio</label>
-      <label class="chk"><input type="checkbox" id="lz4" checked> LZ4 compress frames</label>
-      <label class="chk"><input type="checkbox" id="rgb" checked> Drop alpha (RGB, -25%)</label>
-      <label class="chk"><input type="checkbox" id="f565"> RGB565 (2 bytes/px, overrides RGB)</label>
-      <label class="chk"><input type="checkbox" id="dct"> MP4-style lossy (YUV 4:2:0 + DCT, overrides RGB/565)</label>
-      <label class="chk"><input type="checkbox" id="zip" checked> Also make ZIP (slower)</label>
-      <label class="chk"><input type="checkbox" id="wasm" checked> WASM encode (faster)</label>
-      <label class="chk"><input type="checkbox" id="gpu"> GPU scale + readback (experimental)</label>
-    </div>
-    <div id="est" style="margin-top:8px;font-size:12px;color:var(--mut)"></div>
-  </div>
-
-  <div class="card">
-    <div class="row" style="justify-content:space-between;align-items:center">
-      <button id="pvGo" class="sec" disabled>▶ Preview</button>
-      <label class="chk"><input type="checkbox" id="pvSnd"> Sound</label>
-    </div>
-    <canvas id="pv" style="width:100%;margin-top:8px;border-radius:6px;background:#000;image-rendering:pixelated"></canvas>
-  </div>
-
-  <div class="row">
+  <div class="bottom">
+    <progress id="bar" value="0" max="1" hidden></progress>
+    <div id="log" class="note" role="status"></div>
     <button id="go" disabled>Convert</button>
-    <button id="stop" class="sec" disabled>Cancel</button>
+    <button id="stop" class="sec" hidden>Cancel</button>
   </div>
-  <progress id="bar" value="0" max="1" hidden></progress>
-  <div id="log"></div>
-  <div class="row" id="out"></div>
 </main>
 
 <video id="v" muted playsinline preload="auto"></video>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/lamejs/1.2.1/lame.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/mp4box@0.5.2/dist/mp4box.all.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mp4box@0.5.2/dist/mp4box.all.min.js" defer></script>
 <script>
 'use strict';
+const LAME_URL = 'https://cdnjs.cloudflare.com/ajax/libs/lamejs/1.2.1/lame.min.js';
 const $ = id => document.getElementById(id);
 const v = $('v');
-let fileObj = null, objUrl = null, cancelled = false;
+let fileObj = null, objUrl = null, cancelled = false, dlUrls = [];
 
 // ---------- helpers
 const val = id => +$(id).value;
-const even = n => Math.max(2, Math.round(n / 2) * 2);
-const log = t => { $('log').textContent = t; };
+const log = (t, err) => { $('log').textContent = t; $('log').classList.toggle('err', !!err); };
 const mb = b => (b / 1048576).toFixed(1) + ' MB';
 const yieldUI = () => new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = () => r(); c.port2.postMessage(0); });
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// 0 = RGBA, 1 = RGB, 2 = RGB565, 3 = DCT
+const pixFmt = () => val('fmt');
+const lossArg = () => pixFmt() === 3 ? Math.max(1, val('qstep')) : Math.max(0, val('tol'));
 function dims() {
-  const m = $('dct').checked ? 16 : 2, e = n => Math.max(m, Math.round(n / m) * m);
+  const m = pixFmt() === 3 ? 16 : 2, e = n => Math.max(m, Math.round(n / m) * m);
   const w = e(val('width')), h = e(w * v.videoHeight / v.videoWidth);
   return { w, h };
 }
@@ -123,40 +169,70 @@ function frameTotal() {
   const m = Math.floor(val('maxFrames')); if (m > 0) n = Math.min(n, m);
   return Math.max(0, n);
 }
-// 0 = RGBA, 1 = RGB, 2 = RGB565
-const pixFmt = () => $('dct').checked ? 3 : $('f565').checked ? 2 : $('rgb').checked ? 1 : 0;
-const pixFmtBpp = () => [4, 3, 2, 1.5][pixFmt()];
 function estimate() {
+  $('tolBox').hidden = pixFmt() === 3; $('qBox').hidden = pixFmt() !== 3;
+  const p = [...$('preset').options].find(o => o.value === $('width').value + ',' + $('fps').value);
+  $('preset').value = p ? p.value : '';
   if (!v.videoWidth) return;
   const { w, h } = dims(), n = frameTotal();
-  $('est').textContent = `${w}×${h}, ${n} frames, worst case ~${mb(w * h * pixFmtBpp() * n)} (delta coding is usually far smaller)`;
+  $('est').textContent = `${w}×${h}, ${n} frames, at most ${mb(w * h * [4, 3, 2, 1.5][pixFmt()] * n)} (usually much smaller)`;
 }
-['width','fps','start','end','maxFrames','rgb','f565','dct'].forEach(id => $(id).addEventListener('input', estimate));
+
+// ---------- settings (remembered between visits, except start / end / max frames)
+const SAVED = ['width', 'fps', 'fmt', 'tol', 'qstep', 'keyEvery', 'partMB', 'bitrate', 'audio', 'mono', 'lz4', 'zip'], KEY = 'converter.cfg';
+const getS = e => e.type === 'checkbox' ? e.checked : e.value;
+const setS = (e, x) => { if (e.type === 'checkbox') e.checked = x; else e.value = x; };
+const DEF = {}; [...SAVED, 'start', 'end', 'maxFrames'].forEach(id => { DEF[id] = getS($(id)); });
+try { const s = JSON.parse(localStorage.getItem(KEY) || '{}'); SAVED.forEach(id => { if (id in s) setS($(id), s[id]); }); } catch {}
+if (!$('fmt').value) $('fmt').value = '1';
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(SAVED.map(id => [id, getS($(id))])))); } catch {} };
+$('preset').addEventListener('change', () => {
+  const p = $('preset').value; if (!p) { $('width').focus(); return; }
+  [$('width').value, $('fps').value] = p.split(',');
+  estimate(); save(); still();
+});
+Object.keys(DEF).forEach(id => $(id).addEventListener('change', () => { estimate(); save(); if (id === 'width' || id === 'fmt') still(); }));
+['width', 'fps', 'start', 'end', 'maxFrames'].forEach(id => $(id).addEventListener('input', estimate));
+$('reset').addEventListener('click', () => { for (const id in DEF) setS($(id), DEF[id]); estimate(); save(); still(); });
 
 // ---------- load
+function clearOut() {
+  dlUrls.forEach(u => URL.revokeObjectURL(u)); dlUrls = [];
+  $('out').innerHTML = $('outMain').innerHTML = ''; $('res').hidden = true;
+}
 ['file', 'fileAny'].forEach(id => $(id).addEventListener('change', e => {
-  fileObj = e.target.files[0]; if (!fileObj) return;
+  const f = e.target.files[0]; if (!f) return;
+  e.target.value = ''; // lets the same file be picked again
+  fileObj = f;
   if (objUrl) URL.revokeObjectURL(objUrl);
   objUrl = URL.createObjectURL(fileObj);
-  if (typeof pvStop === 'function') pvStop();
-  $('go').disabled = true; $('out').innerHTML = '';
-  v.src = objUrl;
+  pvStop(); clearOut(); log('');
+  $('go').disabled = true; $('pvBox').hidden = true; $('info').textContent = 'Loading ' + fileObj.name + '…';
+  $('start').value = $('end').value = 0;
+  v.src = objUrl; v.load();
 }));
 v.addEventListener('loadedmetadata', () => {
-  $('info').textContent = `${fileObj.name} · ${v.videoWidth}×${v.videoHeight} · ${v.duration.toFixed(2)}s · ${mb(fileObj.size)}`;
-  $('go').disabled = false; $('pvGo').disabled = false; estimate();
+  if (!v.videoWidth) { $('info').textContent = fileObj.name; log('This file has no video track.', true); return; }
+  $('info').textContent = `${fileObj.name} · ${v.videoWidth}×${v.videoHeight} · ${v.duration.toFixed(1)}s · ${mb(fileObj.size)}`;
+  $('go').disabled = false; $('pvBox').hidden = false; estimate();
 });
-v.addEventListener('error', () => log('Browser cannot decode this video.'));
+v.addEventListener('loadeddata', () => still());
+v.addEventListener('error', () => { if (fileObj) { $('info').textContent = fileObj.name; log('This browser cannot play this video.', true); } });
+function still() { // first frame at the size it will be converted to
+  if (pvRun || v.readyState < 2 || !v.videoWidth) return;
+  const { w, h } = dims(), cv = $('pv'); cv.width = w; cv.height = h;
+  const c = cv.getContext('2d', { willReadFrequently: true }); c.imageSmoothingQuality = 'high'; c.drawImage(v, 0, 0, w, h);
+}
 
-// ---------- frames
 const seek = t => new Promise(res => {
   const done = () => { v.removeEventListener('seeked', done); res(); };
   v.addEventListener('seeked', done);
   v.currentTime = t;
 });
 
-// ---------- WebCodecs decoding (MP4/MOV via mp4box; falls back to seek loop otherwise)
-const hasWC = () => 'VideoDecoder' in window && typeof MP4Box !== 'undefined';
+// ---------- demuxing: MP4/MOV through mp4box, WebM/MKV through the small parser below.
+// Both return { cfg, ts, rot, samples: [{ sync, cts, dur, off, size }] } in decode order (off / size = place in the file).
+const hasWC = () => 'VideoDecoder' in window;
 // OffscreenCanvas is missing on iOS < 16.4; fall back to a regular canvas on the main thread
 const hasOC = () => typeof OffscreenCanvas !== 'undefined';
 const makeCanvas = (w, h) => {
@@ -179,67 +255,192 @@ function getDescription(mp4, track) {
   return undefined; // vp9 / av1 need no description
 }
 
-async function demux(file) {
-  const mp4 = MP4Box.createFile();
-  const samples = []; let track = null, err = null;
-  mp4.onError = e => { err = e; };
-  mp4.onReady = info => {
-    track = info.videoTracks[0];
-    if (track) { mp4.setExtractionOptions(track.id, null, { nbSamples: 1e6 }); mp4.start(); }
-  };
-  mp4.onSamples = (id, u, s) => { for (const x of s) samples.push(x); };
-  const CH = 8 << 20;
-  for (let o = 0; o < file.size; o += CH) {
-    const b = await file.slice(o, o + CH).arrayBuffer();
-    b.fileStart = o; mp4.appendBuffer(b);
+
+// Finds the moov box (the sample list) so the video data itself doesn't have to be loaded. null = fragmented or unusual file.
+async function readMoov(file) {
+  let ftyp = null, moov = null;
+  for (let o = 0; o + 8 <= file.size;) {
+    const h = new DataView(await file.slice(o, o + 16).arrayBuffer()), type = h.getUint32(4);
+    let size = h.getUint32(0);
+    if (size === 1 && h.byteLength === 16) size = h.getUint32(8) * 4294967296 + h.getUint32(12);
+    else if (size === 0) size = file.size - o;
+    if (size < 8 || type === 0x6D6F6F66) return null; // moof
+    if (type === 0x66747970) ftyp = file.slice(o, o + size);
+    if (type === 0x6D6F6F76) moov = file.slice(o, o + size);
+    if (moov && ftyp) break;
+    o += size;
   }
-  mp4.flush();
-  if (err || !track || !samples.length) throw new Error('demux failed');
+  return moov && ftyp ? new Blob([ftyp, moov]).arrayBuffer() : null;
+}
+async function demuxMp4(file) {
+  if (typeof MP4Box === 'undefined') throw new Error('mp4box not loaded');
+  let mp4 = MP4Box.createFile(), track = null, err = null, list = [];
+  const strip = l => { for (const x of l) list.push({ sync: x.is_sync, cts: x.cts, dur: x.duration, off: x.offset, size: x.size }); };
+  const head = await readMoov(file);
+  if (head) {
+    mp4.onReady = info => { track = info.isFragmented ? null : info.videoTracks[0]; };
+    head.fileStart = 0; mp4.appendBuffer(head);
+    if (track) strip(mp4.getTrackSamplesInfo(track.id));
+  }
+  if (!list.length) { // fragmented: walk through the whole file
+    mp4 = MP4Box.createFile(); track = null;
+    mp4.onError = e => { err = e; };
+    mp4.onReady = info => {
+      track = info.videoTracks[0];
+      if (track) { mp4.setExtractionOptions(track.id, null, { nbSamples: 1e6 }); mp4.start(); }
+    };
+    mp4.onSamples = (id, u, l) => strip(l);
+    const CH = 8 << 20;
+    for (let o = 0; o < file.size; o += CH) {
+      if (cancelled) throw new Error('cancelled');
+      const b = await file.slice(o, o + CH).arrayBuffer();
+      b.fileStart = o; mp4.appendBuffer(b);
+    }
+    mp4.flush();
+  }
+  if (err || !track || !list.length) throw new Error('demux failed');
   const m = track.matrix || [65536, 0];
   const rot = (Math.round(Math.atan2(m[1], m[0]) * 180 / Math.PI) + 360) % 360;
-  return { mp4, track, samples, rot };
+  const cfg = { codec: track.codec, codedWidth: track.video.width, codedHeight: track.video.height, description: getDescription(mp4, track) };
+  return { cfg, ts: track.timescale, rot, samples: list };
 }
 
-// Yields VideoFrames in presentation order, starting from the keyframe before startSec.
-async function* decodeFrames(dm, startSec) {
-  const { mp4, track, samples } = dm, ts = track.timescale;
-  let first = 0;
-  samples.forEach((s, i) => { if (s.is_sync && s.cts / ts <= startSec) first = i; });
-  const q = []; let err = null, finished = false, stop = false;
-  const dec = new VideoDecoder({ output: f => q.push(f), error: e => { err = e; } });
-  dec.configure({
-    codec: track.codec,
-    codedWidth: track.video.width, codedHeight: track.video.height,
-    description: getDescription(mp4, track),
+async function demuxWebm(file) {
+  const d = new Uint8Array(await file.arrayBuffer());
+  let p = 0, scale = 1e6, clusterT = 0, track = null, cur = null;
+  const samples = [];
+  const uint = (o, n) => { let x = 0; for (let i = 0; i < n; i++) x = x * 256 + d[o + i]; return x; };
+  const vint = keep => { // element ids keep the length marker, sizes drop it; all ones = unknown size
+    const b = d[p]; let n = 1; while (n <= 8 && !(b & (0x100 >> n))) n++;
+    if (n > 8) throw new Error('bad webm');
+    let x = keep ? b : b & ((0x80 >> (n - 1)) - 1), ones = x === (0x80 >> (n - 1)) - 1;
+    for (let i = 1; i < n; i++) { x = x * 256 + d[p + i]; if (d[p + i] !== 255) ones = false; }
+    p += n; return !keep && ones ? Infinity : x;
+  };
+  const block = (o, end, key) => {
+    const s = p; p = o; const num = vint(false); o = p; p = s;
+    if (!track || num !== track.num) return;
+    if (d[o + 2] & 0x06) throw new Error('laced video');
+    const t = clusterT + ((d[o] << 8 | d[o + 1]) << 16 >> 16);
+    samples.push({ sync: key === null ? !!(d[o + 2] & 0x80) : key, cts: t, dur: 0, off: o + 3, size: end - o - 3 });
+  };
+  const walk = end => {
+    while (p < end && p < d.length) {
+      const id = vint(true), size = vint(false), o = p, e = Math.min(end, o + size);
+      switch (id) {
+        case 0x18538067: case 0x1654AE6B: case 0x1F43B675: case 0x1549A966: walk(size === Infinity ? end : e); break; // Segment, Tracks, Cluster, Info
+        case 0x2AD7B1: scale = uint(o, size); break;
+        case 0xE7: clusterT = uint(o, size); break;
+        case 0xAE: cur = {}; walk(e); if (cur.type === 1 && !track) track = cur; cur = null; break;
+        case 0xD7: if (cur) cur.num = uint(o, size); break;
+        case 0x83: if (cur) cur.type = uint(o, size); break;
+        case 0x86: if (cur) cur.codec = String.fromCharCode(...d.subarray(o, e)).replace(/\0+$/, ''); break;
+        case 0x63A2: if (cur) cur.priv = d.slice(o, e); break;
+        case 0x6D80: if (cur) cur.enc = true; break;
+        case 0xE0: walk(e); break;
+        case 0xB0: if (cur) cur.w = uint(o, size); break;
+        case 0x55B0: walk(e); break;
+        case 0x55B1: if (cur) cur.matrix = uint(o, size); break;
+        case 0xBA: if (cur) cur.h = uint(o, size); break;
+        case 0xA3: block(o, e, null); break;
+        case 0xA0: { // BlockGroup: a keyframe has no ReferenceBlock
+          let b = null, ref = false;
+          while (p < e) { const i2 = vint(true), s2 = vint(false), o2 = p; if (i2 === 0xA1) b = [o2, o2 + s2]; if (i2 === 0xFB) ref = true; p = o2 + s2; }
+          if (b) block(b[0], b[1], !ref);
+          break;
+        }
+      }
+      if (size !== Infinity) p = o + size;
+    }
+  };
+  walk(d.length);
+  if (!track || !samples.length || track.enc) throw new Error('demux failed');
+  const hex = n => n.toString(16).padStart(2, '0'), c = track.priv;
+  const sd = { matrix: 'smpte170m', primaries: 'smpte170m', transfer: 'smpte170m', fullRange: false }, tagged = track.matrix && track.matrix !== 2;
+  let codec, description, colorSpace;
+  if (track.codec === 'V_VP8') codec = 'vp8';
+  else if (track.codec === 'V_VP9') { const b = d[samples[0].off], pr = (b >> 5 & 1) | (b >> 3 & 2); codec = `vp09.0${pr}.51.${pr > 1 ? 10 : '08'}`;
+    // without color tags the video player shows VP9 and AV1 as BT.601 but the decoder assumes BT.709, so say it explicitly
+    if (pr === 0 && !(d[samples[0].off + 4] >> 5) && !tagged) colorSpace = sd;
+  }
+  else if (track.codec === 'V_AV1' && c) { codec = `av01.${c[1] >> 5}.${String(c[1] & 31).padStart(2, '0')}${c[2] & 128 ? 'H' : 'M'}.${c[2] & 64 ? 10 : '08'}`; if (!tagged) colorSpace = sd; }
+  else if (track.codec === 'V_MPEG4/ISO/AVC' && c) { codec = 'avc1.' + hex(c[1]) + hex(c[2]) + hex(c[3]); description = c; }
+  else throw new Error('codec ' + track.codec);
+  return { cfg: { codec, codedWidth: track.w, codedHeight: track.h, description, colorSpace }, ts: 1e9 / scale, rot: 0, samples };
+}
+
+async function demux(file) {
+  const h = new DataView(await file.slice(0, 4).arrayBuffer());
+  const dm = h.byteLength === 4 && h.getUint32(0) === 0x1A45DFA3 ? await demuxWebm(file) : await demuxMp4(file);
+  if (!(await VideoDecoder.isConfigSupported(dm.cfg)).supported) throw new Error('codec not supported');
+  return dm;
+}
+
+// Marks which samples end up in the output. Hidden H.264 frames that no other frame uses are not decoded at all.
+function markShown(samples, ts, start, fps, f0, f1) {
+  const t = samples.map(s => Math.round(s.cts * 1e6 / ts)), order = t.map((x, i) => i).sort((a, b) => t[a] - t[b]);
+  order.forEach((i, k) => {
+    const lo = t[i], hi = k + 1 < order.length ? t[order[k + 1]] : Infinity, g = Math.floor((lo / 1e6 - start) * fps);
+    samples[i].show = k === 0; // the first picture stands in for anything before it
+    for (let n = Math.max(f0, g - 1); n <= g + 2 && n < f1; n++) { const T = (start + n / fps) * 1e6; if (T >= lo && T < hi) samples[i].show = true; }
   });
+}
+// Reads and decodes samples in the background; next() resolves to the next VideoFrame, or null at the end.
+// Both sides wake each other up instead of polling with timers.
+function frameReader(file, samples, cfg, ts) {
+  const q = []; let err = null, finished = false, stop = false, wk = [];
+  const wake = () => { const w = wk; wk = []; for (const f of w) f(); };
+  const wait = () => new Promise(r => wk.push(r));
+  const safety = setInterval(wake, 20); // for browsers without the dequeue event
+  const dec = new VideoDecoder({ output: f => { if (stop) f.close(); else q.push(f); wake(); }, error: e => { err = e; wake(); } });
+  dec.addEventListener && dec.addEventListener('dequeue', wake);
+  dec.configure(cfg);
+  const nal = /^avc/.test(cfg.codec) && cfg.description ? (cfg.description[4] & 3) + 1 : 0;
+  const unused = d => { // H.264 picture with nal_ref_idc 0
+    for (let p = 0; p + nal < d.length;) {
+      let n = 0; for (let i = 0; i < nal; i++) n = n * 256 + d[p + i];
+      const b = d[p + nal], type = b & 31;
+      if (type >= 1 && type <= 5) return (b & 0x60) === 0;
+      p += nal + n;
+    }
+    return false;
+  };
+  // neighbouring samples are read from the file together, one chunk ahead
+  const chunks = [];
+  for (let i = 0; i < samples.length;) {
+    const c = { a: samples[i].off, b: samples[i].off + samples[i].size, i0: i };
+    for (i++; i < samples.length && samples[i].off >= c.b && samples[i].off + samples[i].size - c.a <= 4194304; i++) c.b = samples[i].off + samples[i].size;
+    c.i1 = i; chunks.push(c);
+  }
+  const load = c => { if (!c) return null; const p = file.slice(c.a, c.b).arrayBuffer(); p.catch(() => {}); return p; };
   (async () => {
     try {
-      for (let i = first; i < samples.length && !err && !stop; i++) {
-        while ((dec.decodeQueueSize > 16 || q.length > 8) && !err && !stop) await sleep(2);
-        const s = samples[i];
-        dec.decode(new EncodedVideoChunk({
-          type: s.is_sync ? 'key' : 'delta',
-          timestamp: Math.round(s.cts * 1e6 / ts),
-          duration: Math.round(s.duration * 1e6 / ts),
-          data: s.data,
-        }));
+      let ahead = load(chunks[0]);
+      for (let k = 0; k < chunks.length && !err && !stop; k++) {
+        const c = chunks[k], buf = await ahead; ahead = load(chunks[k + 1]);
+        for (let i = c.i0; i < c.i1; i++) {
+          const s = samples[i], data = new Uint8Array(buf, s.off - c.a, s.size);
+          if (nal && s.show === false && unused(data)) continue;
+          while ((dec.decodeQueueSize > 16 || q.length > 8) && !err && !stop) await wait();
+          if (err || stop) break;
+          dec.decode(new EncodedVideoChunk({ type: s.sync ? 'key' : 'delta', timestamp: Math.round(s.cts * 1e6 / ts), duration: Math.round(s.dur * 1e6 / ts), data }));
+        }
       }
-      if (!stop) await dec.flush();
+      if (!stop && !err) await dec.flush();
     } catch (e) { err = err || e; }
-    finished = true;
+    finished = true; wake();
   })();
-  try {
-    for (;;) {
-      if (q.length) yield q.shift();
-      else if (err) throw err;
-      else if (finished) return;
-      else await sleep(1);
-    }
-  } finally {
-    stop = true;
-    q.forEach(f => f.close());
-    if (dec.state !== 'closed') dec.close();
-  }
+  return {
+    async next() {
+      for (;;) {
+        if (q.length) { const f = q.shift(); if (q.length === 8) wake(); return f; }
+        if (err) throw err;
+        if (finished) return null;
+        await wait();
+      }
+    },
+    close() { stop = true; clearInterval(safety); q.forEach(f => f.close()); q.length = 0; if (dec.state !== 'closed') dec.close(); wake(); },
+  };
 }
 
 function drawRotated(ctx, frame, w, h, rot) {
@@ -250,6 +451,7 @@ function drawRotated(ctx, frame, w, h, rot) {
   ctx.drawImage(frame, -sw / 2, -sh / 2, sw, sh);
   ctx.restore();
 }
+
 
 /*
   video part files (video.bin, or video_001.bin, video_002.bin... when split).
@@ -429,41 +631,79 @@ function encodeDct(px, rec, key, q) {
 }
 `;
 
-// ---------- encode worker: delta + LZ4 + part splitting run off the main thread
+
+// Record for a frame that is identical to the previous one.
+function sameFrameRecord(w, h, fmt, useLz4) {
+  const rec = new Uint8Array(fmt === 3 ? w * h * 3 / 128 : 4);
+  if (useLz4) { const c = lz4Block(rec); if (c.length < rec.length) return { st: c.slice(), raw: rec.length }; }
+  return { st: rec, raw: rec.length };
+}
+
+// ---------- encode worker for the single-thread fallback
 const workerSrc = `
 const lzTable = new Int32Array(1 << 16);
 ${encodeFrame}
 ${DCT_SRC}
 ${lz4Block}
-let recon = null, partBytes = 0;
+${sameFrameRecord}
+let recon = null, partBytes = 0, px = null, same = null;
 const pack = (rec, useLz4) => { if (useLz4) { const c = lz4Block(rec); if (c.length < rec.length) return c; } return rec; };
 onmessage = e => {
   const m = e.data;
   if (m.init) { recon = new Uint8Array(m.size); partBytes = 0; DW = m.w; DH = m.h; return; }
-  const px = new Uint8ClampedArray(m.buf);
-  let rec = encodeFrame(px, recon, m.key, m.tol, m.rgb), stored = pack(rec, m.lz4), newPart = false;
+  let stored, rawLen, newPart = false;
+  const full = key => { const rec = encodeFrame(px, recon, key, m.tol, m.rgb); stored = pack(rec, m.lz4); rawLen = rec.length; };
+  if (m.buf) px = new Uint8ClampedArray(m.buf);
+  if (m.buf || m.key) full(m.key);
+  else { same = same || sameFrameRecord(DW, DH, m.rgb, m.lz4); stored = same.st; rawLen = same.raw; }
   if (partBytes > 0 && partBytes + stored.length > m.maxPart) {
     newPart = true; partBytes = 0;
-    if (!m.key) { rec = encodeFrame(px, recon, true, m.tol, m.rgb); stored = pack(rec, m.lz4); } // every part starts on a keyframe
+    if (!m.key) full(true); // every part starts on a keyframe
   }
   const offset = partBytes; partBytes += stored.length;
-  const out = stored.byteLength === stored.buffer.byteLength ? stored : stored.slice();
-  postMessage({ n: m.n, stored: out, rawLen: rec.length, newPart, offset }, [out.buffer]);
+  const out = stored.slice();
+  postMessage({ n: m.n, stored: out, rawLen, newPart, offset }, [out.buffer]);
 };`;
 
-// ---------- WASM encoder (delta + LZ4, hand-built module, same output bytes as the JS versions)
-const WASM_B64 = "AGFzbQEAAAABMwZgAn9/AX9gBX9/f39/AX9gBn9/f39/fwF/YAd/f39/f39/AX9gAn9/AX9gBH9/f38BfwMHBgABAgMEBQUDAQABBxUDA21lbQIABWRlbHRhAAMDbHo0AAUKuQwGNwEBfyAAIAFBBGxqIQIgAi0AAEEDdkELdCACQQFqLQAAQQJ2QQV0ciACQQJqLQAAQQN2cg9BAAvXAwEDfyAEQQJGBEAgACACEAAhBiABIAJBBGxqKAIAIQcgBiAHRgRAQQAPCyADQQBGBEBBAQ8LIAZBC3YgB0ELdmsgB0ELdiAGQQt2ayAGQQt2IAdBC3ZLG0EIbCADSwR/QQEFIAZBBXZBP3EgB0EFdkE/cWsgB0EFdkE/cSAGQQV2QT9xayAGQQV2QT9xIAdBBXZBP3FLG0EEbCADSwsEf0EBBSAGQR9xIAdBH3FrIAdBH3EgBkEfcWsgBkEfcSAHQR9xSxtBCGwgA0sLDwsgAkEEbCEFIAAgBWooAgAhBiABIAVqKAIAIQcgBiAHRgRAQQAPCyADQQBGBEBBAQ8LIAAgBWotAAAgASAFai0AAGsgASAFai0AACAAIAVqLQAAayAAIAVqLQAAIAEgBWotAABLGyADSwR/QQEFIAAgBWpBAWotAAAgASAFakEBai0AAGsgASAFakEBai0AACAAIAVqQQFqLQAAayAAIAVqQQFqLQAAIAEgBWpBAWotAABLGyADSwsEf0EBBSAAIAVqQQJqLQAAIAEgBWpBAmotAABrIAEgBWpBAmotAAAgACAFakECai0AACABIAVqQQJqLQAASxsgA0sLD0EAC9cBAQN/IAAgA0EEbGohBiAGIARBBGxqIQcCQANAIAYgB0lFDQEgBUECRgRAIAAgBiAAa0ECdhAAIQggAiAIQf8BcToAACACQQFqIAhBCHY6AAAgAkECaiECIAEgBiAAa2ogCDYCACAGQQRqIQYMAQsgBQRAIAIgBi0AADoAACACQQFqIAZBAWotAAA6AAAgAkECaiAGQQJqLQAAOgAAIAJBA2ohAgUgAiAGKAIANgIAIAJBBGohAgsgASAGIABraiAGKAIANgIAIAZBBGohBgwACwsgAg9BAAu1AgEIfyAGQQRqIQdBACEOIAMEQCAHQQA2AgAgB0EEaiACNgIAIAdBCGohByAAIAEgB0EAIAIgBRACIQdBASEOBUEAIQhBACEJAkADQCAIIAJJRQ0BAkADQCAIIAJJBH8gACABIAggBCAFEAFFBUEAC0UNASAIQQFqIQgMAAsLIAggAk8EQAwCCyAIIQogCEEBaiELQQAhDCAIQQFqIQ0CQANAIA0gAklFDQEgACABIA0gBCAFEAEEQCANQQFqIQtBACEMBSAMQQFqIQwgDEECSwRADAMLCyANQQFqIQ0MAAsLIAcgCiAJazYCACAHQQRqIAsgCms2AgAgB0EIaiEHIAAgASAHIAogCyAKayAFEAIhByAOQQFqIQ4gCyEJIAshCAwACwsLIAYgDjYCACAHIAZrD0EACzkAAkADQCABQf8BT0UNASAAQf8BOgAAIABBAWohACABQf8BayEBDAALCyAAIAE6AAAgAEEBag9BAAvbAwEMfyACIQRBACEFQQAhBiABQQ1PBEAgA0EAQYCAEPwLACABQQVrIQcgAUEMayEIAkADQCAGIAhNRQ0BIAAgBmooAgAhCSAJQbHz3fF5bEEQdiEKIAMgCkEEbGooAgAhCyADIApBBGxqIAZBAWo2AgAgC0EARwR/IAZBAWogC2tB//8DTQVBAAsEfyAAIAtqQQFrKAIAIAlGBUEACwRAIAtBAWshC0EEIQwCQANAIAYgDGogB0kEfyAAIAtqIAxqLQAAIAAgBmogDGotAABGBUEAC0UNASAMQQFqIQwMAAsLIAYgBWshDSAMQQRrIQ4gBiALayEPIAQgDUEPIA1BD0kbQQR0IA5BDyAOQQ9JG3I6AAAgBEEBaiEEIA1BD08EQCAEIA1BD2sQBCEECyAEIAAgBWogDfwKAAAgBCANaiEEIAQgD0H/AXE6AAAgBEEBaiAPQQh2OgAAIARBAmohBCAOQQ9PBEAgBCAOQQ9rEAQhBAsgBiAMaiEGIAYhBQUgBkEBaiEGCwwACwsLIAEgBWshDSAEIA1BDyANQQ9JG0EEdDoAACAEQQFqIQQgDUEPTwRAIAQgDUEPaxAEIQQLIAQgACAFaiAN/AoAACAEIA1qIQQgBCACaw9BAAs=";
-function wasmEnc(bytes, nPix) {
-  const ex = new WebAssembly.Instance(new WebAssembly.Module(bytes), {}).exports;
-  const HT = 0, PX = 262144, RC = PX + nPix * 4, REC = RC + nPix * 4;
-  const recMax = nPix * 7 + 64, LZ = REC + ((recMax + 3) & ~3), END = LZ + recMax + ((recMax / 255) | 0) + 64;
-  ex.mem.grow(Math.ceil(END / 65536));
-  const u8 = new Uint8Array(ex.mem.buffer);
-  return (px, key, tol, rgb, useLz4) => {
-    u8.set(new Uint8Array(px.buffer, px.byteOffset, px.length), PX);
-    const len = ex.delta(PX, RC, nPix, key ? 1 : 0, tol, rgb | 0, REC);
-    if (useLz4) { const c = ex.lz4(REC, len, LZ, HT); if (c < len) return { st: u8.slice(LZ, LZ + c), raw: len }; }
-    return { st: u8.slice(REC, REC + len), raw: len };
+// ---------- WASM encoder + scaler (C, compiled with and without SIMD). Same file format as the JS versions above.
+const WASM_SIMD = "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";
+const WASM_SCALAR = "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IApDAABAQGANAQsgB0UNAUMAAIA/IA0gCpSVIQ8gBkEBaiIQQQIgEEECSxshESAQQQEgEEEBSxshEiAIQYKABGohEyAIQYCABGohFCAIQYaABGohFSADQQFxIRYgA0F8cSEXIANBA3EhGCADQQdxIRkgA0F4cSEaIANBf2ohG0EAIANBfnEiHGshHSAIIANBAnRqIR5BACEfA0ACQAJAIAogCiAfs5QiDJIiII0iIUMAAIBPXSAhQwAAAABgcUUNACAhqSEiDAELQQAhIgsCQAJAIAxDAACAT10gDEMAAAAAYHFFDQAgDKkhIwwBC0EAISMLAkAgA0UNAEEAISQCQCADQQhJDQBBACEkIAghEANAIBBBiIAEakIANwEAIBBBgIAEakIANwEAIBBBEGohECAaICRBCGoiJEcNAAsLIBlFDQAgFCAkQQF0aiEQIBkhJANAIBBBADsBACAQQQJqIRAgJEF/aiIkDQALCyAiIARJISUCQCAfDQBBACEQQQAhJANAIAshISALISYgAyEnAkAgBiAkRg0AAkACQCANICSzlCIoQwAAgE9dIChDAAAAAGBxRQ0AICipISkMAQtBACEpCyALISEgCyEmIAMhJyApIANPDQAgKbMhISAoISYgKSEnCyAQQZDRgIAAaiAmICGTOAIAIBBBgJGAgABqICc2AgAgEEEEaiEQIBIgJEEBaiIkRw0ACwsgIiAEICUbISUCQCADRQ0AQQAhJAJAIANBCEkNAEEAISQgCCEQA0AgEEIANwIAIBBBGGpCADcCACAQQRBqQgA3AgAgEEEIakIANwIAIBBBIGohECAaICRBCGoiJEcNAAsLIBlFDQAgCCAkQQJ0aiEQIBkhJANAIBBBADYCACAQQQRqIRAgJEF/aiIkDQALCwJAICUgI00NACAAIAEgI2xqISRBACEqA0ACQCAjIhBBAWoiI7MiISAgICAgIV4bIBCzIiEgDCAMICFdG5MiIUNvEoM6Xw0AIAAgECABbGohKwJAICFDd75/P15FDQAgKkH/AUsNACAqQQFqISoCQAJAAkAgAkEBRg0AIANFDQQgGw0BQQAhEAwCCyADRQ0DQQAhKQJAIANBBEkNAEEAISkgFSEQA0AgEEF6aiInICcvAQAgJCApaiInLQAAajsBACAQQXxqIiIgIi8BACAnQQFqLQAAajsBACAQQX5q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";
+function wasmMod(bytes, w, h) {
+  const ex = new WebAssembly.Instance(new WebAssembly.Module(bytes), {}).exports, n = w * h;
+  let top = ex.memory.buffer.byteLength;
+  const alloc = size => { const p = top; top += (size + 63) & ~63; return p; };
+  const HT = alloc(262144), DB = alloc(32768), MASK = alloc(n + 32), PX = alloc(n * 4), RC = alloc(n * 4), F = alloc(n * 12 + 64), ACC = alloc(16384 * 6 + 64);
+  const recMax = n * 7 + 64, REC = alloc(recMax), LZ = alloc(recMax + ((recMax / 255) | 0) + 64), SRC = top;
+  let u8;
+  const need = size => { const more = Math.ceil((size - ex.memory.buffer.byteLength) / 65536); if (more > 0) ex.memory.grow(more); if (!u8 || u8.buffer !== ex.memory.buffer) u8 = new Uint8Array(ex.memory.buffer); };
+  need(top);
+  const db = new Float64Array(ex.memory.buffer, DB, 4096);
+  for (let i = 0; i < 64; i++) {
+    const u = i >> 3, vv = i & 7, au = u ? 0.5 : Math.sqrt(0.125), av = vv ? 0.5 : Math.sqrt(0.125);
+    for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++)
+      db[i * 64 + y * 8 + x] = au * av * Math.cos((2 * y + 1) * u * Math.PI / 16) * Math.cos((2 * x + 1) * vv * Math.PI / 16);
+  }
+  return {
+    setPx(px) { u8.set(px, PX); },
+    getPx() { return u8.subarray(PX, PX + n * 4); },
+    encode(key, tol, fmt, useLz4) {
+      const len = fmt === 3 ? ex.dct(PX, RC, w, h, key ? 1 : 0, tol, DB, F, REC) : ex.delta(PX, RC, n, key ? 1 : 0, tol, fmt, REC, MASK);
+      if (useLz4) { const c = ex.lz4(REC, len, LZ, HT); if (c < len) return { st: u8.slice(LZ, LZ + c), raw: len }; }
+      return { st: u8.slice(REC, REC + len), raw: len };
+    },
+    // Copies the decoder's YUV planes and shrinks those directly, so the full-size picture is never turned into RGB.
+    async planes(frame, rot) {
+      const nv = frame.format === 'NV12', r = frame.visibleRect, sw = rot % 180 ? h : w, sh = rot % 180 ? w : h;
+      if (!nv && frame.format !== 'I420') return false;
+      if (sw > r.width || sh > r.height || r.width >= 16384 || sw > 2048) return false;
+      need(SRC + frame.allocationSize() + 64);
+      const L = await frame.copyTo(u8.subarray(SRC, SRC + frame.allocationSize()));
+      const cw = (r.width + 1) >> 1, ch = (r.height + 1) >> 1, pl = nv ? [L[1].offset, L[1].offset + 1] : [L[1].offset, L[2].offset];
+      ex.area(SRC + L[0].offset, L[0].stride, 1, r.width, r.height, F, sw, sh, ACC);
+      for (let k = 0; k < 2; k++) ex.area(SRC + pl[k], L[nv ? 1 : k + 1].stride, nv ? 2 : 1, cw, ch, F + n * 4 * (k + 1), sw, sh, ACC);
+      return true;
+    },
+    toRgb(rot, cs) { ex.torgb(F, rot % 180 ? h : w, rot % 180 ? w : h, cs >> 1, cs & 1, (rot / 90) | 0, PX); },
   };
 }
 
@@ -506,115 +746,134 @@ function makeGpu(w, h, rot) {
   };
 }
 
+
 // ---------- parallel path: each worker decodes + scales + encodes its own range of frames
 const pworkerSrc = `
 const lzTable = new Int32Array(1 << 16);
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 ${encodeFrame}
 ${DCT_SRC}
 ${lz4Block}
+${sameFrameRecord}
 ${drawRotated}
-${wasmEnc}
+${markShown}
+${frameReader}
+${wasmMod}
 ${makeGpu}
-onmessage = e => run(e.data).catch(err => postMessage({ error: String((err && err.message) || err) }));
+let pick = null;
+onmessage = e => { if (e.data.pick) pick = e.data.pick; else run(e.data).catch(err => postMessage({ error: String((err && err.message) || err) })); };
 async function run(m) {
-  const { samples, ts, cfg, w, h, rot, fps, start, f0, f1, keyEvery, tol, rgb, lz4 } = m;
+  const { file, samples, ts, cfg, w, h, rot, fps, start, f0, f1, keyEvery, tol, rgb, lz4 } = m;
   DW = w; DH = h;
-  let enc = null, gpu = null;
-  if (m.useWasm && rgb !== 3) { try { enc = wasmEnc(m.wasm, w * h); } catch (e) { enc = null; } }
-  if (m.useGpu) { try { gpu = makeGpu(w, h, rot); } catch (e) { gpu = null; } }
+  let wasm = null, gpu = null, way = 'canvas', cs = 0, simd = true;
+  for (const b of m.wasm) { try { wasm = wasmMod(b, w, h); break; } catch (e) { simd = false; } }
   const ctx = new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true });
   ctx.imageSmoothingQuality = 'high';
-  const recon = new Uint8Array(w * h * 4);
-  const q = []; let err = null, finished = false, stop = false;
-  const dec = new VideoDecoder({ output: f => q.push(f), error: e => { err = e; } });
-  dec.configure(cfg);
-  (async () => {
-    try {
-      for (let i = 0; i < samples.length && !err && !stop; i++) {
-        while ((dec.decodeQueueSize > 16 || q.length > 8) && !err && !stop) await sleep(2);
-        const s = samples[i];
-        dec.decode(new EncodedVideoChunk({ type: s.sync ? 'key' : 'delta', timestamp: Math.round(s.cts * 1e6 / ts), duration: Math.round(s.dur * 1e6 / ts), data: s.data }));
+  const recon = wasm ? null : new Uint8Array(w * h * 4);
+  const viaCanvas = f => { drawRotated(ctx, f, w, h, rot); return ctx.getImageData(0, 0, w, h).data; };
+  const diff = (a, b) => { let d = 0, c = 0; for (let i = 0; i < a.length; i += 28) { d += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); c += 3; } return d / c; };
+
+  // The first worker times the three ways to scale a frame on its first frames, then all workers use the fastest.
+  // A way is only allowed if its picture matches the canvas one.
+  const PROBE = 4, tm = { canvas: [], yuv: [], gpu: [] };
+  let probes = m.probe ? PROBE : 0, yuvOk = !!wasm, gpuOk = true;
+  const probe = async f => {
+    let t = performance.now(), ty = 0, tg = 0, g = null;
+    if (yuvOk) { try { yuvOk = await wasm.planes(f, rot); } catch (e) { yuvOk = false; } if (yuvOk) { wasm.toRgb(rot, cs); ty = performance.now() - t; } }
+    t = performance.now();
+    if (gpuOk) { try { gpu = gpu || makeGpu(w, h, rot); if (gpu) { g = gpu(f); tg = performance.now() - t; } else gpuOk = false; } catch (e) { gpuOk = false; } }
+    t = performance.now();
+    const ref = viaCanvas(f); tm.canvas.push(performance.now() - t);
+    if (yuvOk) {
+      if (tm.yuv.length === 0) { // find the color matrix this video uses
+        let best = 1e9, bi = 0;
+        for (let i = 0; i < 6; i++) { wasm.toRgb(rot, i); const d = diff(ref, wasm.getPx()); if (d < best) { best = d; bi = i; } }
+        cs = bi; wasm.toRgb(rot, cs);
       }
-      if (!stop) await dec.flush();
-    } catch (e) { err = err || e; }
-    finished = true;
-  })();
-  const T = { dec: 0, draw: 0, enc: 0 };
-  const next = async () => {
-    const t = performance.now();
-    for (;;) {
-      if (q.length) { T.dec += performance.now() - t; return q.shift(); }
-      if (err) throw err;
-      if (finished) return null;
-      await sleep(1);
+      if (diff(ref, wasm.getPx()) > 6) yuvOk = false;
+      tm.yuv.push(ty);
     }
+    if (gpuOk) { tm.gpu.push(tg); if (diff(ref, g) > 6 || (tm.gpu.length > 1 && tg > tm.canvas[1] * 3)) gpuOk = false; }
+    if (--probes === 0) {
+      const med = a => a.slice(1).sort((x, y) => x - y)[(a.length - 1) >> 1];
+      let bestT = med(tm.canvas) * 0.85, bestW = 'canvas';
+      if (yuvOk && med(tm.yuv) < bestT) { bestT = med(tm.yuv); bestW = 'yuv'; }
+      if (gpuOk && med(tm.gpu) < bestT) bestW = 'gpu';
+      pick = { way: bestW, cs };
+      postMessage({ pick });
+    }
+    return ref;
   };
+  const scale = async f => { // returns pixels, or null when they are already in WASM memory
+    if (way === 'yuv') { try { if (await wasm.planes(f, rot)) { wasm.toRgb(rot, cs); return null; } } catch (e) {} way = 'canvas'; }
+    if (way === 'gpu') { try { gpu = gpu || makeGpu(w, h, rot); if (gpu) return gpu(f); } catch (e) {} way = 'canvas'; }
+    return viaCanvas(f);
+  };
+
+  const T = { dec: 0, draw: 0, enc: 0 };
+  markShown(samples, ts, start, fps, f0, f1);
+  const rd = frameReader(file, samples, cfg, ts);
+  const next = async () => { const t = performance.now(), f = await rd.next(); T.dec += performance.now() - t; return f; };
   let cur = await next(), nxt = await next();
   if (!cur) throw new Error('no frames decoded');
-  let frames = [], raws = [], first = f0;
+  let frames = [], raws = [], first = f0, fresh = true, px = null;
+  const same = sameFrameRecord(w, h, rgb, lz4);
   for (let n = f0; n < f1; n++) {
-    const target = (start + n / fps) * 1e6;
-    while (nxt && nxt.timestamp <= target) { cur.close(); cur = nxt; nxt = await next(); }
-    let t = performance.now();
-    let px;
-    if (gpu) {
-      const g = gpu(cur);
-      if (n === f0) { // one-time sanity check against the canvas path; fall back if the GPU image looks wrong
-        drawRotated(ctx, cur, w, h, rot);
-        const p2 = ctx.getImageData(0, 0, w, h).data; let d = 0, cnt = 0;
-        for (let i = 0; i < p2.length; i += 64) { d += Math.abs(p2[i] - g[i]) + Math.abs(p2[i + 1] - g[i + 1]) + Math.abs(p2[i + 2] - g[i + 2]); cnt += 3; }
-        if (d / cnt > 24) { gpu = null; px = p2; } else px = g;
-      } else px = g;
-    } else {
-      drawRotated(ctx, cur, w, h, rot);
-      px = ctx.getImageData(0, 0, w, h).data;
-    }
-    T.draw += performance.now() - t; t = performance.now();
-    let st, rawLen;
-    if (enc) { const r = enc(px, n % keyEvery === 0, tol, rgb, lz4); st = r.st; rawLen = r.raw; }
+    const target = (start + n / fps) * 1e6, key = n % keyEvery === 0;
+    while (nxt && nxt.timestamp <= target) { cur.close(); cur = nxt; fresh = true; nxt = await next(); }
+    let t = performance.now(), r;
+    if (!fresh && !key) r = { st: same.st.slice(), raw: same.raw }; // same source frame as before: nothing to draw or compare
     else {
-      const rec = encodeFrame(px, recon, n % keyEvery === 0, tol, rgb);
-      st = rec; rawLen = rec.length;
-      if (lz4) { const c = lz4Block(rec); if (c.length < rec.length) st = c.slice(); }
+      if (fresh) {
+        if (probes > 0) px = await probe(cur);
+        else { if (key && pick && pick.way !== way) { way = pick.way; cs = pick.cs; } px = await scale(cur); }
+        if (wasm && px) wasm.setPx(px);
+        fresh = false;
+        T.draw += performance.now() - t; t = performance.now();
+      }
+      if (wasm) r = wasm.encode(key, tol, rgb, lz4);
+      else {
+        const rec = encodeFrame(px, recon, key, tol, rgb); r = { st: rec, raw: rec.length };
+        if (lz4) { const c = lz4Block(rec); if (c.length < rec.length) r.st = c.slice(); }
+      }
+      T.enc += performance.now() - t;
     }
-    T.enc += performance.now() - t;
-    frames.push(st); raws.push(rawLen);
+    frames.push(r.st); raws.push(r.raw);
     if (frames.length === keyEvery || n === f1 - 1) {
       postMessage({ block: first / keyEvery, frames, raws }, frames.map(f => f.buffer));
       frames = []; raws = []; first = n + 1;
     }
   }
-  stop = true; cur.close(); if (nxt) nxt.close();
-  q.forEach(f => f.close());
-  if (dec.state !== 'closed') dec.close();
-  postMessage({ done: true, T, wasm: !!enc, gpu: !!gpu });
+  cur.close(); if (nxt) nxt.close(); rd.close();
+  postMessage({ done: true, T, enc: wasm ? (simd ? 'wasm simd' : 'wasm') : 'js', way });
 }`;
 
-async function extractFramesParallel(onProgress) {
-  const dm = await demux(fileObj);
-  const { track, samples, rot } = dm, ts = track.timescale;
+async function extractFramesParallel(dm, W, onProgress) {
+  const { cfg, ts, rot, samples } = dm;
   const { w, h } = dims(), { start } = range(), fps = val('fps'), total = frameTotal();
-  const keyEvery = Math.max(1, Math.floor(val('keyEvery'))), tol = $('dct').checked ? Math.max(1, val('qstep')) : Math.max(0, val('tol'));
+  const keyEvery = Math.max(1, Math.floor(val('keyEvery'))), tol = lossArg();
   const rgb = pixFmt(), useLz4 = $('lz4').checked;
   const maxPart = Math.max(1, val('partMB')) * 1048576;
-  const cfg = { codec: track.codec, codedWidth: track.video.width, codedHeight: track.video.height, description: getDescription(dm.mp4, track) };
-  if (!(await VideoDecoder.isConfigSupported(cfg)).supported) throw new Error('decoder config unsupported');
   const nBlocks = Math.ceil(total / keyEvery);
-  const W = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) - 1, nBlocks));
-  const per = Math.ceil(nBlocks / W);
+  W = Math.min(W, nBlocks);
 
+  const keys = []; samples.forEach((s, i) => { if (s.sync) keys.push([i, s.cts / ts]); });
+  const keyBefore = t => { let a = keys[0] || [0, 0]; for (const k of keys) if (k[1] <= t) a = k; return a; };
+  // split points: near-equal shares, moved to where the least extra decoding before the range is needed
+  const cuts = [0], per = nBlocks / W, slack = Math.floor(per * 0.15);
+  for (let k = 1; k < W; k++) {
+    const mid = Math.round(k * per); let best = mid, cost = Infinity;
+    for (let b = mid - slack; b <= mid + slack; b++) {
+      if (b <= cuts[k - 1] || b >= nBlocks) continue;
+      const t = start + b * keyEvery / fps, c = t - keyBefore(t)[1] + Math.abs(b - mid) * keyEvery / fps * 0.5;
+      if (c < cost) { cost = c; best = b; }
+    }
+    cuts.push(best);
+  }
+  cuts.push(nBlocks);
   // source samples a worker needs: from the keyframe before its start to the first keyframe after its end
   const slice = (t0, t1) => {
-    let a = 0; samples.forEach((s, i) => { if (s.is_sync && s.cts / ts <= t0) a = i; });
-    let b = samples.length;
-    for (let i = a + 1; i < samples.length; i++) if (samples[i].is_sync && samples[i].cts / ts > t1) { b = i; break; }
-    const out = [], tr = [];
-    for (let i = a; i < b; i++) {
-      const s = samples[i], d = new Uint8Array(s.data);
-      out.push({ sync: s.is_sync, cts: s.cts, dur: s.duration, data: d }); tr.push(d.buffer);
-    }
-    return { out, tr };
+    const a = keyBefore(t0)[0], e = keys.find(k => k[0] > a && k[1] > t1), b = e ? e[0] : samples.length;
+    return samples.slice(a, b);
   };
 
   const offsets = new Uint32Array(total * 3); // [offset in part, stored len, raw len]
@@ -636,56 +895,62 @@ async function extractFramesParallel(onProgress) {
   };
 
   const url = URL.createObjectURL(new Blob([pworkerSrc], { type: 'text/javascript' }));
-  const workers = [], T = { dec: 0, draw: 0, enc: 0 }; let usedWasm = false, usedGpu = false;
-  const wasmBytes = Uint8Array.from(atob(WASM_B64), c => c.charCodeAt(0));
+  const workers = [], T = { dec: 0, draw: 0, enc: 0 }; let enc = '', way = '';
+  const wasmBytes = [WASM_SIMD, WASM_SCALAR].map(b => Uint8Array.from(atob(b), c => c.charCodeAt(0)));
+  let poll;
   try {
     await new Promise((resolve, reject) => {
-      const poll = setInterval(() => { if (cancelled) { clearInterval(poll); reject(new Error('cancelled')); } }, 100);
-      const fail = e => { clearInterval(poll); reject(e); };
+      poll = setInterval(() => { if (cancelled) reject(new Error('cancelled')); }, 100);
       let finished = 0;
       for (let k = 0; k < W; k++) {
-        const bk0 = k * per, bk1 = Math.min(nBlocks, (k + 1) * per);
-        if (bk0 >= bk1) continue;
-        const f0 = bk0 * keyEvery, f1 = Math.min(total, bk1 * keyEvery);
-        const { out, tr } = slice(start + f0 / fps, start + f1 / fps + 0.5);
+        const f0 = cuts[k] * keyEvery, f1 = Math.min(total, cuts[k + 1] * keyEvery);
+        const out = slice(start + f0 / fps, start + f1 / fps + 0.5);
         const wk = new Worker(url); workers.push(wk);
-        wk.onerror = e => fail(new Error(e.message || 'worker error'));
+        wk.onerror = e => reject(new Error(e.message || 'worker error'));
         wk.onmessage = e => {
           const r = e.data;
-          if (r.error) return fail(new Error(r.error));
+          if (r.error) return reject(new Error(r.error));
+          if (r.pick) return workers.forEach(x => x.postMessage({ pick: r.pick }));
           if (r.done) {
-            usedWasm = r.wasm; usedGpu = r.gpu; T.dec += r.T.dec / 1000; T.draw += r.T.draw / 1000; T.enc += r.T.enc / 1000;
-            if (++finished === workers.length) { clearInterval(poll); resolve(); }
+            enc = r.enc; way = r.way; for (const i in T) T[i] += r.T[i] / 1000;
+            if (++finished === W) resolve();
             return;
           }
           pending.set(r.block, { blob: new Blob(r.frames), lens: r.frames.map(f => f.byteLength), raws: r.raws });
           doneFrames += r.raws.length; assemble(); onProgress(doneFrames / total);
         };
-        wk.postMessage({ samples: out, ts, cfg, w, h, rot, fps, start, f0, f1, keyEvery, tol, rgb, lz4: useLz4, wasm: wasmBytes, useWasm: $('wasm').checked, useGpu: $('gpu').checked }, tr);
+        wk.postMessage({ file: fileObj, samples: out, ts, cfg, w, h, rot, fps, start, f0, f1, keyEvery, tol, rgb, lz4: useLz4, wasm: wasmBytes, probe: k === 0 });
       }
     });
-  } finally { workers.forEach(x => x.terminate()); URL.revokeObjectURL(url); }
+  } finally { clearInterval(poll); workers.forEach(x => x.terminate()); URL.revokeObjectURL(url); }
   if (nextBlock !== nBlocks) throw new Error('missing blocks');
   if (partBytes > 0 || !parts.length) closePart(total);
-  return { parts, offsets, bytes, width: w, height: h, count: total, keyEvery, maxRaw, lz4: useLz4, rgb, raw: w * h * 4 * total, wc: true, timing: { ...T, workers: workers.length, wasm: usedWasm, gpu: usedGpu } };
+  return { parts, offsets, bytes, width: w, height: h, count: total, keyEvery, maxRaw, lz4: useLz4, rgb, raw: w * h * 4 * total, how: `WebCodecs, ${W} worker(s), ${enc} encode, ${way} scale\nCPU seconds: decode wait ${T.dec.toFixed(1)}, scale ${T.draw.toFixed(1)}, encode ${T.enc.toFixed(1)}` };
 }
 
 async function extractFrames(onProgress) {
+  let dm = null;
+  if (hasWC()) {
+    try { dm = await demux(fileObj); }
+    catch (e) { if (cancelled) throw new Error('cancelled'); console.warn('demux:', e.message); }
+  }
   // the parallel path needs WebCodecs and OffscreenCanvas inside workers (not on iOS < 16.4)
-  if (hasWC() && hasOC()) {
-    try { return await extractFramesParallel(onProgress); }
-    catch (e) {
-      if (cancelled || e.message === 'cancelled') throw new Error('cancelled');
-      console.warn('parallel path failed, using single thread:', e);
-      log('Parallel path failed (' + e.message + '), using single thread…');
+  if (dm && hasOC()) {
+    const most = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
+    for (const W of most > 2 ? [most, 2] : [most]) { // some phones only allow a few decoders at once
+      try { return await extractFramesParallel(dm, W, onProgress); }
+      catch (e) {
+        if (cancelled || e.message === 'cancelled') throw new Error('cancelled');
+        console.warn(`parallel path failed with ${W} worker(s):`, e.message);
+      }
     }
   }
-  return extractFramesSerial(onProgress);
+  return extractFramesSerial(dm, onProgress);
 }
 
-async function extractFramesSerial(onProgress) {
+async function extractFramesSerial(dm, onProgress) {
   const { w, h } = dims(), { start } = range(), fps = val('fps'), total = frameTotal();
-  const keyEvery = Math.max(1, Math.floor(val('keyEvery'))), tol = $('dct').checked ? Math.max(1, val('qstep')) : Math.max(0, val('tol'));
+  const keyEvery = Math.max(1, Math.floor(val('keyEvery'))), tol = lossArg();
   const rgb = pixFmt(), useLz4 = $('lz4').checked;
   const maxPart = Math.max(1, val('partMB')) * 1048576;
   const cv = makeCanvas(w, h);
@@ -696,7 +961,7 @@ async function extractFramesSerial(onProgress) {
   const flush = () => { if (batch.length) { blobs.push(new Blob(batch)); batch = []; } }; // spill to Blob, keeps heap small
   const closePart = next => { flush(); parts.push({ blob: new Blob(blobs), bytes: partBytes, first: partFirst }); blobs = []; partBytes = 0; partFirst = next; };
   // worker: results come back in order, at most 4 frames in flight
-  const worker = new Worker(URL.createObjectURL(new Blob([workerSrc], { type: 'text/javascript' })));
+  const url = URL.createObjectURL(new Blob([workerSrc], { type: 'text/javascript' })), worker = new Worker(url);
   let inflight = 0, waiter = null, werr = null;
   const wake = () => { if (waiter) { const r = waiter; waiter = null; r(); } };
   const until = async fn => { while (!fn()) { if (werr) throw werr; await new Promise(r => { waiter = r; }); } if (werr) throw werr; };
@@ -713,19 +978,17 @@ async function extractFramesSerial(onProgress) {
   worker.postMessage({ init: true, size: w * h * 4, w, h });
 
   // WebCodecs source (falls back to seeking if unsupported or demux fails)
-  let dm = null, it = null, cur = null, nxt = null;
-  if (hasWC()) {
+  let rd = null, cur = null, nxt = null, fresh = true;
+  if (dm) {
     try {
-      dm = await demux(fileObj);
-      it = decodeFrames(dm, start);
-      cur = (await it.next()).value;
-      nxt = (await it.next()).value;
+      let first = 0; dm.samples.forEach((s, i) => { if (s.sync && s.cts / dm.ts <= start) first = i; });
+      const list = dm.samples.slice(first); markShown(list, dm.ts, start, fps, 0, total);
+      rd = frameReader(fileObj, list, dm.cfg, dm.ts);
+      cur = await rd.next(); nxt = await rd.next();
       if (!cur) throw new Error('no frames');
     } catch (e) {
-      dm = null;
       if (cur) { cur.close(); cur = null; }
-      if (nxt) { nxt.close(); nxt = null; }
-      if (it) { try { await it.return(); } catch {} it = null; }
+      if (rd) { rd.close(); rd = null; }
     }
   }
 
@@ -733,88 +996,98 @@ async function extractFramesSerial(onProgress) {
   try {
     for (; n < total; n++) {
       if (cancelled) throw new Error('cancelled');
-      if (dm) {
+      if (rd) {
         const target = (start + n / fps) * 1e6;
-        while (nxt && nxt.timestamp <= target) {
-          cur.close(); cur = nxt; nxt = (await it.next()).value;
-        }
-        drawRotated(ctx, cur, w, h, dm.rot);
+        while (nxt && nxt.timestamp <= target) { cur.close(); cur = nxt; fresh = true; nxt = await rd.next(); }
+        if (fresh) drawRotated(ctx, cur, w, h, dm.rot);
       } else {
         await seek(start + n / fps + 0.0005);
         ctx.drawImage(v, 0, 0, w, h);
       }
-      const px = ctx.getImageData(0, 0, w, h).data;
+      const buf = fresh ? ctx.getImageData(0, 0, w, h).data.buffer : null; // null = same picture as the last frame
+      if (rd) fresh = false;
       await until(() => inflight < 4);
       inflight++;
-      worker.postMessage({ n, buf: px.buffer, key: n % keyEvery === 0, tol, rgb, lz4: useLz4, maxPart }, [px.buffer]);
+      worker.postMessage({ n, buf, key: n % keyEvery === 0, tol, rgb, lz4: useLz4, maxPart }, buf ? [buf] : []);
       if (performance.now() - lastYield > 100) { onProgress(n / total); await yieldUI(); lastYield = performance.now(); }
     }
     await until(() => inflight === 0);
   } finally {
-    worker.terminate();
+    worker.terminate(); URL.revokeObjectURL(url);
     if (cur) cur.close();
     if (nxt) nxt.close();
-    if (it) { try { await it.return(); } catch {} }
+    if (rd) rd.close();
   }
   if (partBytes > 0 || !parts.length) closePart(n);
-  return { parts, offsets, bytes, width: w, height: h, count: n, keyEvery, maxRaw, lz4: useLz4, rgb, raw: w * h * 4 * n, wc: !!dm };
+  return { parts, offsets, bytes, width: w, height: h, count: n, keyEvery, maxRaw, lz4: useLz4, rgb, raw: w * h * 4 * n, how: rd ? 'WebCodecs, single thread' : 'seeking (slow fallback)' };
 }
 
-// ---------- audio -> mp3
+// ---------- audio -> mp3 (encoded in a worker, at the same time as the frames)
+async function mp3Encode(lame, { L, R, sr, kbps }, step) {
+  const enc = new lame.Mp3Encoder(R ? 2 : 1, sr, kbps), parts = [], BLOCK = 1152 * 20;
+  const i16 = (src, i, n) => { const o = new Int16Array(n); for (let k = 0; k < n; k++) o[k] = Math.max(-1, Math.min(1, src[i + k])) * 32767; return o; };
+  for (let i = 0; i < L.length; i += BLOCK) {
+    const n = Math.min(BLOCK, L.length - i);
+    const out = R ? enc.encodeBuffer(i16(L, i, n), i16(R, i, n)) : enc.encodeBuffer(i16(L, i, n));
+    if (out.length) parts.push(new Uint8Array(out));
+    if (step && (i / BLOCK) % 10 === 0) await step();
+  }
+  const tail = enc.flush(); if (tail.length) parts.push(new Uint8Array(tail));
+  return parts;
+}
+const loadLame = () => window.lamejs ? Promise.resolve() : new Promise((res, rej) => {
+  const s = document.createElement('script'); s.src = LAME_URL; s.onload = res; s.onerror = () => rej(new Error('could not load the MP3 encoder')); document.head.appendChild(s);
+});
 async function extractMp3() {
+  const { start, end } = range(), endT = Math.min(end, start + frameTotal() / val('fps'));
+  const kbps = Math.max(32, Math.min(320, Math.round(val('bitrate')))), wantMono = $('mono').checked;
   const ac = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 44100 });
   let buf;
   try { buf = await ac.decodeAudioData(await fileObj.arrayBuffer()); }
-  catch { await ac.close(); return null; }
-  await ac.close();
-  const sr = buf.sampleRate;
-  const { start } = range(), fps = val('fps');
-  const frames = frameTotal();
-  const endT = Math.min(range().end, start + frames / fps);
-  const a = Math.floor(start * sr), b = Math.min(buf.length, Math.floor(endT * sr));
+  catch { return null; }
+  finally { ac.close(); }
+  const sr = buf.sampleRate, a = Math.floor(start * sr), b = Math.min(buf.length, Math.floor(endT * sr));
   if (b <= a) return null;
-  const mono = $('mono').checked || buf.numberOfChannels === 1;
-  const ch = mono ? 1 : 2;
-  const L = buf.getChannelData(0).subarray(a, b);
-  const R = mono ? null : buf.getChannelData(Math.min(1, buf.numberOfChannels - 1)).subarray(a, b);
-  const enc = new lamejs.Mp3Encoder(ch, sr, Math.max(32, Math.min(320, Math.round(val('bitrate')))));
-  const toI16 = (src, i, n, m) => {
-    const o = new Int16Array(n);
-    for (let k = 0; k < n; k++) {
-      let s = src[i + k];
-      if (m) s = (s + m[i + k]) / 2;
-      o[k] = Math.max(-1, Math.min(1, s)) * 32767;
-    }
-    return o;
-  };
-  const parts = [], BLOCK = 1152 * 20;
-  for (let i = 0; i < L.length; i += BLOCK) {
+  const L = buf.getChannelData(0).slice(a, b);
+  let R = buf.numberOfChannels > 1 ? buf.getChannelData(1).slice(a, b) : null;
+  if (R && wantMono) { for (let i = 0; i < L.length; i++) L[i] = (L[i] + R[i]) / 2; R = null; }
+  buf = null;
+  const job = { L, R, sr, kbps };
+  const url = URL.createObjectURL(new Blob([`importScripts('${LAME_URL}'); const enc = ${mp3Encode}; onmessage = async e => postMessage(await enc(lamejs, e.data));`], { type: 'text/javascript' }));
+  let wk, poll;
+  try {
+    const parts = await new Promise((res, rej) => {
+      wk = new Worker(url);
+      poll = setInterval(() => { if (cancelled) rej(new Error('cancelled')); }, 100);
+      wk.onmessage = e => res(e.data); wk.onerror = () => rej(new Error('mp3 worker failed'));
+      wk.postMessage(job);
+    });
+    return new Blob(parts, { type: 'audio/mpeg' });
+  } catch (e) {
     if (cancelled) throw new Error('cancelled');
-    const n = Math.min(BLOCK, L.length - i);
-    const out = mono
-      ? enc.encodeBuffer(toI16(L, i, n, buf.numberOfChannels > 1 && $('mono').checked ? buf.getChannelData(1).subarray(a, b) : null))
-      : enc.encodeBuffer(toI16(L, i, n), toI16(R, i, n));
-    if (out.length) parts.push(new Uint8Array(out));
-    if ((i / BLOCK) % 10 === 0) await yieldUI();
-  }
-  const tail = enc.flush(); if (tail.length) parts.push(new Uint8Array(tail));
-  return new Blob(parts, { type: 'audio/mpeg' });
+    await loadLame();
+    return new Blob(await mp3Encode(lamejs, job, async () => { if (cancelled) throw new Error('cancelled'); await yieldUI(); }), { type: 'audio/mpeg' });
+  } finally { clearInterval(poll); if (wk) wk.terminate(); URL.revokeObjectURL(url); }
 }
 
 // ---------- ZIP (store-only, no compression, no library)
-const CRC_T = (() => {
-  const t = new Uint32Array(256);
+const CRC_T = (() => { // 8 tables: 8 bytes per step
+  const t = new Uint32Array(2048);
   for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+  for (let i = 256; i < 2048; i++) t[i] = (t[i - 256] >>> 8) ^ t[t[i - 256] & 255];
   return t;
 })();
 async function crc32(blob) {
-  let c = 0xFFFFFFFF;
-  const r = blob.stream().getReader();
-  for (;;) {
-    const { done, value } = await r.read(); if (done) break;
-    for (let i = 0; i < value.length; i++) c = CRC_T[(c ^ value[i]) & 255] ^ (c >>> 8);
+  const T = CRC_T, CH = 4 << 20; let c = -1;
+  for (let o = 0; o < blob.size; o += CH) {
+    const d = new Uint8Array(await blob.slice(o, o + CH).arrayBuffer()), n = d.length; let i = 0;
+    for (; i + 8 <= n; i += 8) {
+      c ^= d[i] | d[i + 1] << 8 | d[i + 2] << 16 | d[i + 3] << 24;
+      c = T[1792 + (c & 255)] ^ T[1536 + (c >>> 8 & 255)] ^ T[1280 + (c >>> 16 & 255)] ^ T[1024 + (c >>> 24)] ^ T[768 + d[i + 4]] ^ T[512 + d[i + 5]] ^ T[256 + d[i + 6]] ^ T[d[i + 7]];
+    }
+    for (; i < n; i++) c = T[(c ^ d[i]) & 255] ^ (c >>> 8);
   }
-  return (c ^ 0xFFFFFFFF) >>> 0;
+  return ~c >>> 0;
 }
 async function makeZip(files) {
   const enc = new TextEncoder(), d = new Date();
@@ -844,9 +1117,11 @@ async function makeZip(files) {
   return new Blob([...parts, ...central, end.buffer], { type: 'application/zip' });
 }
 
+
 // ---------- live preview (simulates width, fps, RGB565, tolerance, keyframes)
-let pvRun = false;
-function pvStop() { pvRun = false; v.pause(); v.muted = true; $('pvGo').textContent = '▶ Preview'; }
+var pvRun = false;
+function pvStop() { if (!pvRun) return; pvRun = false; v.pause(); v.muted = true; $('pvGo').textContent = 'Preview'; }
+$('pvSnd').addEventListener('change', () => { if (pvRun) v.muted = !$('pvSnd').checked; });
 $('pvGo').addEventListener('click', async () => {
   if (pvRun) return pvStop();
   const { w, h } = dims(), { start, end } = range(), fps = val('fps'), tol = val('tol');
@@ -856,18 +1131,20 @@ $('pvGo').addEventListener('click', async () => {
   ctx.imageSmoothingQuality = 'high';
   const recon = new Uint8ClampedArray(w * h * 4), img = new ImageData(recon, w, h);
   let last = -1;
-  pvRun = true; $('pvGo').textContent = '■ Stop';
+  pvRun = true; $('pvGo').textContent = 'Stop';
   v.muted = !$('pvSnd').checked;
   await seek(start);
+  if (!pvRun) return;
   try { await v.play(); } catch { v.muted = true; await v.play().catch(() => {}); }
   const tick = () => {
     if (!pvRun) return;
     const t = v.currentTime, n = Math.floor((t - start) * fps);
     if (v.ended || t >= end || (maxF > 0 && n >= maxF)) return pvStop();
     if (n !== last) {
+      const key = last < 0 || Math.floor(n / keyEvery) !== Math.floor(last / keyEvery);
       last = n;
       ctx.drawImage(v, 0, 0, w, h);
-      const px = ctx.getImageData(0, 0, w, h).data, key = n % keyEvery === 0;
+      const px = ctx.getImageData(0, 0, w, h).data;
       for (let i = 0; i < px.length; i += 4) {
         let r = px[i], g = px[i + 1], b = px[i + 2];
         if (fmt === 2) { r >>= 3; r = (r << 3) | (r >> 2); g >>= 2; g = (g << 2) | (g >> 4); b >>= 3; b = (b << 3) | (b >> 2); }
@@ -884,34 +1161,42 @@ $('pvGo').addEventListener('click', async () => {
 });
 
 // ---------- run
-function addDl(blob, name) {
-  const a = document.createElement('a');
-  a.className = 'dl'; a.href = URL.createObjectURL(blob); a.download = name;
-  a.textContent = `${name} (${mb(blob.size)})`;
-  $('out').appendChild(a);
+function addDl(blob, name, main) {
+  const a = document.createElement('a'), u = URL.createObjectURL(blob); dlUrls.push(u);
+  a.className = main ? 'btn grow' : 'btn sec'; a.href = u; a.download = name;
+  a.textContent = main ? `Download ZIP (${mb(blob.size)})` : `${name} (${mb(blob.size)})`;
+  $(main ? 'outMain' : 'out').appendChild(a);
 }
 
 $('go').addEventListener('click', async () => {
-  pvStop();
-  cancelled = false; $('out').innerHTML = '';
-  $('go').disabled = true; $('stop').disabled = false; $('bar').hidden = false; $('bar').value = 0;
+  pvStop(); clearOut();
+  cancelled = false;
+  $('form').disabled = true; $('go').hidden = true; $('stop').hidden = false; $('stop').disabled = false; $('bar').hidden = false; $('bar').value = 0;
+  log('Reading video…');
+  let lock = null;
+  try { lock = await navigator.wakeLock.request('screen'); } catch {} // keeps the phone awake
   try {
     const total = frameTotal();
     if (!total) throw new Error('No frames in the selected range.');
-    const t0 = performance.now();
+    const t0 = performance.now(), secs = () => (performance.now() - t0) / 1000;
+    const wantAudio = $('audio').checked, together = v.duration < 900; // long audio is decoded after the frames to save memory
+    let audioP = wantAudio && together ? extractMp3() : null;
+    if (audioP) audioP.catch(() => {});
     const fr = await extractFrames(p => {
       $('bar').value = p;
-      log(`Extracting frames… ${Math.min(total, Math.round(p * total))} / ${total} (${(p * 100).toFixed(0)}%) · ${((performance.now() - t0) / 1000).toFixed(1)}s elapsed`);
+      const left = p > 0.03 ? ` · ${Math.ceil(secs() * (1 - p) / p)}s left` : '';
+      log(`${Math.min(total, Math.round(p * total))} / ${total} frames${left}`);
     });
-    const tFrames = (performance.now() - t0) / 1000;
+    const tFrames = secs();
 
     let audio = null;
-    if ($('audio').checked) { log('Encoding MP3…'); $('bar').removeAttribute('value'); audio = await extractMp3(); }
+    if (wantAudio) { log('Encoding MP3…'); $('bar').removeAttribute('value'); audio = await (audioP || extractMp3()); }
+    if (cancelled) throw new Error('cancelled');
 
     const one = fr.parts.length === 1;
     const pname = i => one ? 'video.bin' : `video_${String(i + 1).padStart(3, '0')}.bin`;
     const meta = {
-      format: ['rgba8-delta3', 'rgb8-delta3', 'rgb565-delta3', 'yuv420-dct8'][fr.rgb], rgb: fr.rgb === 1, bpp: [4, 3, 2, 0][fr.rgb], dct: fr.rgb === 3, q: val('qstep'), width: fr.width, height: fr.height,
+      format: ['rgba8-delta3', 'rgb8-delta3', 'rgb565-delta3', 'yuv420-dct8'][fr.rgb], rgb: fr.rgb === 1, bpp: [4, 3, 2, 0][fr.rgb], dct: fr.rgb === 3, q: Math.max(1, val('qstep')), width: fr.width, height: fr.height,
       lz4: fr.lz4, maxRaw: fr.maxRaw, count: fr.count, fps: val('fps'), keyEvery: fr.keyEvery,
       videoBytes: fr.bytes,
       parts: fr.parts.map((p, i) => ({ name: pname(i), firstFrame: p.first, bytes: p.bytes })),
@@ -923,20 +1208,23 @@ $('go').addEventListener('click', async () => {
     files.push({ name: 'meta.json', blob: new Blob([JSON.stringify(meta)], { type: 'application/json' }) });
     if ($('zip').checked) {
       log('Making ZIP…'); $('bar').removeAttribute('value');
-      addDl(await makeZip(files), 'video-data.zip');
+      addDl(await makeZip(files), 'video-data.zip', true);
     }
     files.forEach(f => addDl(f.blob, f.name));
-    log(`Done in ${((performance.now() - t0) / 1000).toFixed(1)}s (frames: ${tFrames.toFixed(1)}s, ${(fr.count / tFrames).toFixed(1)} fps) · ${fr.count} / ${total} frames ${fr.width}×${fr.height} · ${fr.parts.length} part(s) · ${fr.wc ? 'WebCodecs' : 'seek'} decode\n` +
-        (fr.timing ? `cpu-s over ${fr.timing.workers} workers (${fr.timing.wasm ? 'wasm' : 'js'} encode, ${fr.timing.gpu ? 'gpu' : 'canvas'} scale): decode-wait ${fr.timing.dec.toFixed(1)} · draw ${fr.timing.draw.toFixed(1)} · encode ${fr.timing.enc.toFixed(1)}\n` : '') +
-        `video ${mb(fr.bytes)} vs ${mb(fr.raw)} raw RGBA (${(fr.raw / Math.max(1, fr.bytes)).toFixed(1)}x smaller)` +
-        (audio ? '' : $('audio').checked ? '\nNo audio track found' : ''));
+    $('outBox').open = !$('zip').checked;
+    $('more').textContent = `${fr.width}×${fr.height}, ${fr.count} frames, ${fr.parts.length} part(s)\nFrames took ${tFrames.toFixed(1)}s (${(fr.count / tFrames).toFixed(0)} fps)\n${fr.how}\nVideo ${mb(fr.bytes)}, raw ${mb(fr.raw)} (${(fr.raw / Math.max(1, fr.bytes)).toFixed(1)}x smaller)`;
+    log(`Done in ${secs().toFixed(1)}s` + (wantAudio && !audio ? ' · no audio track found' : ''));
+    $('res').hidden = false; $('res').scrollIntoView({ block: 'center' });
   } catch (e) {
-    log(e.message === 'cancelled' ? 'Cancelled.' : 'Error: ' + e.message);
+    const c = e.message === 'cancelled'; cancelled = true; // also stops the audio worker
+    log(c ? 'Cancelled.' : 'Error: ' + e.message, !c);
   } finally {
-    $('go').disabled = false; $('stop').disabled = true; $('bar').hidden = true;
+    if (lock) lock.release().catch(() => {});
+    $('form').disabled = false; $('go').hidden = false; $('stop').hidden = true; $('bar').hidden = true;
   }
 });
-$('stop').addEventListener('click', () => { cancelled = true; });
+$('stop').addEventListener('click', () => { cancelled = true; $('stop').disabled = true; log('Cancelling…'); });
+estimate();
 </script>
 </body>
 </html>
