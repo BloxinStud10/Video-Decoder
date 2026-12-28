@@ -124,6 +124,7 @@
     <details>
       <summary>Details</summary>
       <div id="more" class="note"></div>
+      <button type="button" id="copy" class="sec mt">Copy details</button>
     </details>
   </div>
 
@@ -193,7 +194,7 @@ $('preset').addEventListener('change', () => {
 });
 Object.keys(DEF).forEach(id => $(id).addEventListener('change', () => { estimate(); save(); if (id === 'width' || id === 'fmt') still(); }));
 ['width', 'fps', 'start', 'end', 'maxFrames'].forEach(id => $(id).addEventListener('input', estimate));
-$('reset').addEventListener('click', () => { for (const id in DEF) setS($(id), DEF[id]); estimate(); save(); still(); });
+$('reset').addEventListener('click', () => { for (const id in DEF) setS($(id), DEF[id]); try { localStorage.removeItem(TUNE_KEY); } catch {} estimate(); save(); still(); });
 
 // ---------- load
 function clearOut() {
@@ -431,9 +432,10 @@ function frameReader(file, samples, cfg, ts) {
     finished = true; wake();
   })();
   return {
+    count: 0,
     async next() {
       for (;;) {
-        if (q.length) { const f = q.shift(); if (q.length === 8) wake(); return f; }
+        if (q.length) { const f = q.shift(); this.count++; wake(); return f; }
         if (err) throw err;
         if (finished) return null;
         await wait();
@@ -747,7 +749,52 @@ function makeGpu(w, h, rot) {
 }
 
 
-// ---------- parallel path: each worker decodes + scales + encodes its own range of frames
+// ---------- parallel path
+// Every worker can do two jobs: "segment" (decode a range of frames and encode it) and "helper" (shrink frames for a segment).
+// Phones have one hardware decoder that all workers share, so decoding overlapping ranges there only wastes time.
+// The page therefore starts with as many segments as the keyframes allow, measures the speed, and tries fewer segments + helpers.
+
+// Three ways to shrink a frame. canvas always works; yuv and gpu are only used after their picture was checked against it.
+function makeScaler(w, h, rot, wasmList) {
+  let wasm = null, gpu = null; const used = {};
+  for (const b of wasmList) { try { wasm = wasmMod(b, w, h); break; } catch (e) {} }
+  const ctx = new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingQuality = 'high';
+  const diff = (a, b) => { let d = 0, c = 0; for (let i = 0; i < a.length; i += 28) { d += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); c += 3; } return d / c; };
+  const ways = {
+    canvas: async f => { drawRotated(ctx, f, w, h, rot); return ctx.getImageData(0, 0, w, h).data; },
+    yuv: async (f, cs) => { if (!wasm || !(await wasm.planes(f, rot))) throw new Error('no planes'); wasm.toRgb(rot, cs); return wasm.getPx().slice(); },
+    gpu: async f => { gpu = gpu || makeGpu(w, h, rot); if (!gpu) throw new Error('no webgl'); return gpu(f).slice(); },
+  };
+  const timed = async (f, way, cs) => { const t = performance.now(), px = await ways[way](f, cs), n = used[way] = (used[way] || 0) + 1; return { px, t: performance.now() - t, warm: n > 1 }; };
+  return {
+    async scale(f, way, cs, trial) {
+      const o = {};
+      if (trial) { try { const x = await timed(f, trial, cs); if (x.warm) o.trial = x.t; } catch (e) { o.bad = trial; } }
+      let x;
+      try { x = await timed(f, way, cs); } catch (e) { if (way === 'canvas') throw e; o.bad = way; x = await timed(f, 'canvas', cs); x.warm = false; }
+      o.px = x.px; if (x.warm && !trial) o.t = x.t;
+      return o;
+    },
+    async probe(f, st) { // runs every way on the same frame; the first call also finds the video's color matrix
+      const got = {};
+      for (const way of ['yuv', 'gpu']) if (st.ok[way]) { try { got[way] = await timed(f, way, st.cs); } catch (e) { st.ok[way] = false; } }
+      const ref = await timed(f, 'canvas', 0);
+      if (got.yuv && st.probes === 0) {
+        let best = 1e9;
+        for (let i = 0; i < 6; i++) { wasm.toRgb(rot, i); const d = diff(ref.px, wasm.getPx()); if (d < best) { best = d; st.cs = i; got.yuv.px = wasm.getPx().slice(); } }
+      }
+      got.canvas = ref;
+      for (const way in got) {
+        if (way !== 'canvas' && diff(ref.px, got[way].px) > 6) st.ok[way] = false;
+        if (got[way].warm) st.ms[way] = st.ms[way] ? Math.min(st.ms[way], got[way].t) : got[way].t;
+      }
+      st.probes++;
+      return { px: ref.px };
+    },
+  };
+}
+
 const pworkerSrc = `
 const lzTable = new Int32Array(1 << 16);
 ${encodeFrame}
@@ -759,127 +806,165 @@ ${markShown}
 ${frameReader}
 ${wasmMod}
 ${makeGpu}
-let pick = null;
-onmessage = e => { if (e.data.pick) pick = e.data.pick; else run(e.data).catch(err => postMessage({ error: String((err && err.message) || err) })); };
-async function run(m) {
-  const { file, samples, ts, cfg, w, h, rot, fps, start, f0, f1, keyEvery, tol, rgb, lz4 } = m;
-  DW = w; DH = h;
-  let wasm = null, gpu = null, way = 'canvas', cs = 0, simd = true;
-  for (const b of m.wasm) { try { wasm = wasmMod(b, w, h); break; } catch (e) { simd = false; } }
-  const ctx = new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true });
-  ctx.imageSmoothingQuality = 'high';
-  const recon = wasm ? null : new Uint8Array(w * h * 4);
-  const viaCanvas = f => { drawRotated(ctx, f, w, h, rot); return ctx.getImageData(0, 0, w, h).data; };
-  const diff = (a, b) => { let d = 0, c = 0; for (let i = 0; i < a.length; i += 28) { d += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); c += 3; } return d / c; };
+${makeScaler}
+let S = null, scaler = null, enc = null, recon = null, same = null, helpers = [], job = null;
+const st = { ok: { yuv: true, gpu: true, canvas: true }, ms: {}, cs: 0, probes: 0, way: 'canvas', blocks: 0 };
+const fail = e => postMessage({ error: String((e && e.message) || e) });
+const local = { load: 0, async scale(f, way, cs, trial) { try { return await scaler.scale(f, way, cs, trial); } finally { f.close(); } } };
 
-  // The first worker times the three ways to scale a frame on its first frames, then all workers use the fastest.
-  // A way is only allowed if its picture matches the canvas one.
-  const PROBE = 4, tm = { canvas: [], yuv: [], gpu: [] };
-  let probes = m.probe ? PROBE : 0, yuvOk = !!wasm, gpuOk = true;
-  const probe = async f => {
-    let t = performance.now(), ty = 0, tg = 0, g = null;
-    if (yuvOk) { try { yuvOk = await wasm.planes(f, rot); } catch (e) { yuvOk = false; } if (yuvOk) { wasm.toRgb(rot, cs); ty = performance.now() - t; } }
-    t = performance.now();
-    if (gpuOk) { try { gpu = gpu || makeGpu(w, h, rot); if (gpu) { g = gpu(f); tg = performance.now() - t; } else gpuOk = false; } catch (e) { gpuOk = false; } }
-    t = performance.now();
-    const ref = viaCanvas(f); tm.canvas.push(performance.now() - t);
-    if (yuvOk) {
-      if (tm.yuv.length === 0) { // find the color matrix this video uses
-        let best = 1e9, bi = 0;
-        for (let i = 0; i < 6; i++) { wasm.toRgb(rot, i); const d = diff(ref, wasm.getPx()); if (d < best) { best = d; bi = i; } }
-        cs = bi; wasm.toRgb(rot, cs);
-      }
-      if (diff(ref, wasm.getPx()) > 6) yuvOk = false;
-      tm.yuv.push(ty);
-    }
-    if (gpuOk) { tm.gpu.push(tg); if (diff(ref, g) > 6 || (tm.gpu.length > 1 && tg > tm.canvas[1] * 3)) gpuOk = false; }
-    if (--probes === 0) {
-      const med = a => a.slice(1).sort((x, y) => x - y)[(a.length - 1) >> 1];
-      let bestT = med(tm.canvas) * 0.85, bestW = 'canvas';
-      if (yuvOk && med(tm.yuv) < bestT) { bestT = med(tm.yuv); bestW = 'yuv'; }
-      if (gpuOk && med(tm.gpu) < bestT) bestW = 'gpu';
-      pick = { way: bestW, cs };
-      postMessage({ pick });
-    }
-    return ref;
-  };
-  const scale = async f => { // returns pixels, or null when they are already in WASM memory
-    if (way === 'yuv') { try { if (await wasm.planes(f, rot)) { wasm.toRgb(rot, cs); return null; } } catch (e) {} way = 'canvas'; }
-    if (way === 'gpu') { try { gpu = gpu || makeGpu(w, h, rot); if (gpu) return gpu(f); } catch (e) {} way = 'canvas'; }
-    return viaCanvas(f);
-  };
-
-  const T = { dec: 0, draw: 0, enc: 0 };
-  markShown(samples, ts, start, fps, f0, f1);
-  const rd = frameReader(file, samples, cfg, ts);
-  const next = async () => { const t = performance.now(), f = await rd.next(); T.dec += performance.now() - t; return f; };
-  let cur = await next(), nxt = await next();
-  if (!cur) throw new Error('no frames decoded');
-  let frames = [], raws = [], first = f0, fresh = true, px = null;
-  const same = sameFrameRecord(w, h, rgb, lz4);
-  for (let n = f0; n < f1; n++) {
-    const target = (start + n / fps) * 1e6, key = n % keyEvery === 0;
-    while (nxt && nxt.timestamp <= target) { cur.close(); cur = nxt; fresh = true; nxt = await next(); }
-    let t = performance.now(), r;
-    if (!fresh && !key) r = { st: same.st.slice(), raw: same.raw }; // same source frame as before: nothing to draw or compare
-    else {
-      if (fresh) {
-        if (probes > 0) px = await probe(cur);
-        else { if (key && pick && pick.way !== way) { way = pick.way; cs = pick.cs; } px = await scale(cur); }
-        if (wasm && px) wasm.setPx(px);
-        fresh = false;
-        T.draw += performance.now() - t; t = performance.now();
-      }
-      if (wasm) r = wasm.encode(key, tol, rgb, lz4);
-      else {
-        const rec = encodeFrame(px, recon, key, tol, rgb); r = { st: rec, raw: rec.length };
-        if (lz4) { const c = lz4Block(rec); if (c.length < rec.length) r.st = c.slice(); }
-      }
-      T.enc += performance.now() - t;
-    }
-    frames.push(r.st); raws.push(r.raw);
-    if (frames.length === keyEvery || n === f1 - 1) {
-      postMessage({ block: first / keyEvery, frames, raws }, frames.map(f => f.buffer));
-      frames = []; raws = []; first = n + 1;
-    }
+onmessage = e => {
+  const m = e.data;
+  if (m.init) {
+    S = m.init; DW = S.w; DH = S.h;
+    scaler = makeScaler(S.w, S.h, S.rot, S.wasm);
+    for (const b of S.wasm) { try { enc = wasmMod(b, S.w, S.h); break; } catch (e) {} }
+    if (!enc) recon = new Uint8Array(S.w * S.h * 4);
+    same = sameFrameRecord(S.w, S.h, S.rgb, S.lz4);
   }
-  cur.close(); if (nxt) nxt.close(); rd.close();
-  postMessage({ done: true, T, enc: wasm ? (simd ? 'wasm simd' : 'wasm') : 'js', way });
+  if (m.serve) serve(m.serve);
+  if (m.helpers) helpers = m.helpers.map(remote);
+  if (m.range) segment(m.range).catch(fail);
+  if (m.retire && job) { const b = Math.min(job.f1, (Math.floor(job.n / S.keyEvery) + 1) * S.keyEvery); if (b < job.f1) { job.rest = [b, job.f1]; job.f1 = b; } }
+  if (m.split) postMessage({ split: job ? split() : null });
+};
+
+// Gives away the second half of the range, but only from a spot where little has to be decoded twice.
+function split() {
+  const K = S.keyEvery, a = Math.floor(job.n / K) + 1, b = Math.ceil(job.f1 / K), mid = (a + b) / 2; let best = -1, cost = Infinity;
+  for (let x = a; x < b; x++) if (S.pre[x] <= 0.2 * (b - x) * K / S.fps && Math.abs(x - mid) < cost) { cost = Math.abs(x - mid); best = x; }
+  if (best < 0 || b - best < 2) return null;
+  const r = [best * K, job.f1]; job.f1 = best * K; return r;
+}
+
+// helper side: frames come in through a port, small pictures go back
+function serve(port) {
+  let chain = Promise.resolve();
+  port.onmessage = e => { const d = e.data; chain = chain.then(async () => {
+    let o; try { o = await scaler.scale(d.f, d.way, d.cs, d.trial); } catch (x) { o = { error: String(x.message || x) }; }
+    d.f.close(); port.postMessage({ id: d.id, o }, o.px ? [o.px.buffer] : []);
+  }); };
+}
+function remote(port) {
+  const wait = new Map(); let id = 0;
+  const me = { load: 0, scale(f, way, cs, trial) {
+    return new Promise((res, rej) => { wait.set(++id, [res, rej]); port.postMessage({ id, f, way, cs, trial }, [f]); });
+  } };
+  port.onmessage = e => { const [res, rej] = wait.get(e.data.id); wait.delete(e.data.id); e.data.o.error ? rej(new Error(e.data.o.error)) : res(e.data.o); };
+  return me;
+}
+
+async function segment([f0, f1]) {
+  const { file, ts, cfg, w, h, fps, start, total, keyEvery, tol, rgb, lz4 } = S;
+  const me = job = { n: f0, f1, rest: null };
+  // source samples this range needs: from the keyframe before its start to the first keyframe after its end
+  let a = 0, b = S.samples.length; const t0 = start + f0 / fps, t1 = start + f1 / fps + 0.5;
+  S.samples.forEach((s, i) => { if (s.sync && s.cts / ts <= t0) a = i; });
+  for (let i = a + 1; i < b; i++) if (S.samples[i].sync && S.samples[i].cts / ts > t1) { b = i; break; }
+  const samples = S.samples.slice(a, b); markShown(samples, ts, start, fps, f0, f1);
+  const rd = frameReader(file, samples, cfg, ts);
+  const T = { dec: 0, scale: 0, enc: 0, decoded: 0 }; let news = 0, counted = 0;
+  const report = () => { T.decoded += rd.count - counted; counted = rd.count; postMessage({ prog: news, T: { ...T }, st }); news = T.dec = T.scale = T.enc = T.decoded = 0; };
+  const next = async () => { const t = performance.now(), f = await rd.next(); T.dec += performance.now() - t; return f; };
+
+  // encoding runs strictly in order behind the scaling
+  let tail = Promise.resolve(), err = null, inflight = 0, wk = null, px = null, frames = [], raws = [];
+  const wake = () => { if (wk) { const f = wk; wk = null; f(); } };
+  const encode = async (n, pic) => {
+    const key = n % keyEvery === 0; let r;
+    if (pic) {
+      const o = await pic.p; inflight--; pic.to.load--; wake(); px = o.px;
+      if (o.t) { st.ms[pic.way] = st.ms[pic.way] ? st.ms[pic.way] * 0.9 + o.t * 0.1 : o.t; T.scale += o.t; }
+      if (o.trial) st.ms[pic.trial] = st.ms[pic.trial] ? st.ms[pic.trial] * 0.5 + o.trial * 0.5 : o.trial;
+      if (o.bad) st.ok[o.bad] = false;
+    }
+    const t = performance.now();
+    if (!pic && !key) r = { st: same.st.slice(), raw: same.raw }; // same source frame as before: nothing to compare
+    else if (enc) { enc.setPx(px); r = enc.encode(key, tol, rgb, lz4); }
+    else {
+      const rec = encodeFrame(px, recon, key, tol, rgb); r = { st: rec, raw: rec.length };
+      if (lz4) { const c = lz4Block(rec); if (c.length < rec.length) r.st = c.slice(); }
+    }
+    T.enc += performance.now() - t;
+    frames.push(r.st); raws.push(r.raw);
+    if (++news >= 10) report();
+    if (n % keyEvery === keyEvery - 1 || n === total - 1) {
+      postMessage({ block: Math.floor(n / keyEvery), frames, raws }, frames.map(f => f.buffer));
+      frames = []; raws = [];
+    }
+  };
+  const push = (n, pic) => { tail = tail.then(() => encode(n, pic)).catch(e => { err = err || e; wake(); }); };
+
+  let cur = await next(), nxt = await next(), way = st.way, trial = null;
+  if (!cur) throw new Error('no frames decoded');
+  for (; me.n < me.f1 && !err; me.n++) {
+    const n = me.n, target = (start + n / fps) * 1e6;
+    while (nxt && nxt.timestamp <= target) { if (cur) cur.close(); cur = nxt; nxt = await next(); }
+    if (n >= me.f1) break; // the range got shorter while waiting
+    if (n % keyEvery === 0) { // one way per block, so small differences between the ways never show inside it
+      way = 'canvas';
+      if (st.probes >= 3) for (const x of ['yuv', 'gpu']) if (st.ok[x] && st.ms[x] < st.ms[way] * 0.85) way = x;
+      st.way = way; st.blocks++; trial = null;
+      if (st.probes >= 3 && (st.blocks === 4 || st.blocks % 16 === 0)) { const l = ['canvas', 'yuv', 'gpu'].filter(x => x !== way && st.ok[x]); trial = l[(st.blocks >> 4) % l.length] || null; }
+    }
+    if (!cur) { push(n, null); continue; }
+    const f = cur; cur = null;
+    if (st.probes < 3) { // the first frames compare all ways
+      const p = await scaler.probe(f, st); f.close(); inflight++;
+      push(n, { p, way: 'canvas', to: local }); local.load++; continue;
+    }
+    const cap = helpers.length ? helpers.length + 2 : 1;
+    while (inflight >= cap && !err) await new Promise(r => { wk = r; });
+    if (err) { f.close(); break; }
+    const to = helpers.length ? helpers.reduce((x, y) => y.load < x.load ? y : x) : local;
+    let p; inflight++; to.load++;
+    try { p = to.scale(f, way, st.cs, trial); if (to === local) p = await p; else p.catch(() => {}); }
+    catch (e) { if (to === local) throw e; helpers = []; inflight--; me.n--; cur = f; continue; }
+    push(n, { p, way, trial, to }); trial = null;
+  }
+  await tail;
+  if (cur) cur.close(); if (nxt) nxt.close(); rd.close();
+  if (err) throw err;
+  report(); job = null;
+  postMessage({ idle: true, rest: me.rest });
 }`;
 
-async function extractFramesParallel(dm, W, onProgress) {
+const TUNE_KEY = 'converter.speed';
+async function extractFramesParallel(dm, W, maxSeg, onProgress) {
   const { cfg, ts, rot, samples } = dm;
   const { w, h } = dims(), { start } = range(), fps = val('fps'), total = frameTotal();
   const keyEvery = Math.max(1, Math.floor(val('keyEvery'))), tol = lossArg();
   const rgb = pixFmt(), useLz4 = $('lz4').checked;
   const maxPart = Math.max(1, val('partMB')) * 1048576;
-  const nBlocks = Math.ceil(total / keyEvery);
-  W = Math.min(W, nBlocks);
+  const nBlocks = Math.ceil(total / keyEvery), blockSec = keyEvery / fps;
 
-  const keys = []; samples.forEach((s, i) => { if (s.sync) keys.push([i, s.cts / ts]); });
-  const keyBefore = t => { let a = keys[0] || [0, 0]; for (const k of keys) if (k[1] <= t) a = k; return a; };
-  // split points: near-equal shares, moved to where the least extra decoding before the range is needed
-  const cuts = [0], per = nBlocks / W, slack = Math.floor(per * 0.15);
-  for (let k = 1; k < W; k++) {
-    const mid = Math.round(k * per); let best = mid, cost = Infinity;
-    for (let b = mid - slack; b <= mid + slack; b++) {
-      if (b <= cuts[k - 1] || b >= nBlocks) continue;
-      const t = start + b * keyEvery / fps, c = t - keyBefore(t)[1] + Math.abs(b - mid) * keyEvery / fps * 0.5;
-      if (c < cost) { cost = c; best = b; }
+  // pre[b] = seconds of video that must be decoded for nothing when a segment starts at block b
+  const keys = samples.filter(s => s.sync).map(s => s.cts / ts).sort((a, b) => a - b), pre = new Float32Array(nBlocks);
+  for (let b = 0, k = 0; b < nBlocks; b++) { const t = start + b * blockSec; while (k + 1 < keys.length && keys[k + 1] <= t) k++; pre[b] = Math.max(0, t - (keys[k] || 0)); }
+  // near-equal shares, moved to the nearest cheap spot; fewer segments when keyframes are rare
+  const plan = n => {
+    const cuts = [0], per = nBlocks / n, slack = Math.floor(per * 0.35); let waste = 0;
+    for (let k = 1; k < n; k++) {
+      const mid = Math.round(k * per); let best = -1, cost = Infinity;
+      for (let b = mid - slack; b <= mid + slack; b++) {
+        if (b <= cuts[k - 1] || b >= nBlocks) continue;
+        const c = pre[b] + Math.abs(b - mid) * blockSec * 0.3; if (c < cost) { cost = c; best = b; }
+      }
+      if (best < 0) return null;
+      cuts.push(best); waste += pre[best];
     }
-    cuts.push(best);
-  }
-  cuts.push(nBlocks);
-  // source samples a worker needs: from the keyframe before its start to the first keyframe after its end
-  const slice = (t0, t1) => {
-    const a = keyBefore(t0)[0], e = keys.find(k => k[0] > a && k[1] > t1), b = e ? e[0] : samples.length;
-    return samples.slice(a, b);
+    cuts.push(nBlocks);
+    return waste <= 0.1 * nBlocks * blockSec ? cuts : null;
   };
+  let nSeg = Math.min(W, maxSeg, nBlocks), saved = null, cuts;
+  const tuneId = cfg.codec.slice(0, 4) + Math.round(v.videoWidth * v.videoHeight / 5e5);
+  try { saved = JSON.parse(localStorage.getItem(TUNE_KEY) || '{}')[tuneId]; } catch {}
+  if (saved) nSeg = Math.min(nSeg, saved);
+  while (!(cuts = plan(nSeg))) nSeg--;
 
   const offsets = new Uint32Array(total * 3); // [offset in part, stored len, raw len]
   const parts = []; let blobs = [], partBytes = 0, partFirst = 0, bytes = 0, maxRaw = 0;
   const closePart = next => { parts.push({ blob: new Blob(blobs), bytes: partBytes, first: partFirst }); blobs = []; partBytes = 0; partFirst = next; };
-  const pending = new Map(); let nextBlock = 0, doneFrames = 0;
+  const pending = new Map(); let nextBlock = 0;
   const assemble = () => { // blocks may arrive out of order; append strictly in order, parts split on block boundaries
     while (pending.has(nextBlock)) {
       const b = pending.get(nextBlock); pending.delete(nextBlock);
@@ -895,57 +980,106 @@ async function extractFramesParallel(dm, W, onProgress) {
   };
 
   const url = URL.createObjectURL(new Blob([pworkerSrc], { type: 'text/javascript' }));
-  const workers = [], T = { dec: 0, draw: 0, enc: 0 }; let enc = '', way = '';
-  const wasmBytes = [WASM_SIMD, WASM_SCALAR].map(b => Uint8Array.from(atob(b), c => c.charCodeAt(0)));
-  let poll;
+  const wasm = [WASM_SIMD, WASM_SCALAR].map(b => Uint8Array.from(atob(b), c => c.charCodeAt(0)));
+  const T = { dec: 0, scale: 0, enc: 0, decoded: 0 }, ws = [], pool = []; let st = null, done = 0, poll, trace = '';
+  const began = performance.now(), now = () => (performance.now() - began) / 1000;
   try {
     await new Promise((resolve, reject) => {
-      poll = setInterval(() => { if (cancelled) reject(new Error('cancelled')); }, 100);
-      let finished = 0;
+      const busy = () => ws.filter(x => x.role === 'seg'), left = x => x.f1 - x.f0 - x.done;
+      const startSeg = (x, r) => { x.role = 'seg'; [x.f0, x.f1] = r; x.done = 0; x.wk.postMessage({ range: r, helpers: [] }); x.helpers = []; };
+      const link = () => { // spread the workers that have no segment over the running segments
+        const seg = busy().sort((a, b) => left(b) - left(a)), free = ws.filter(x => x.role === 'free'); if (!seg.length) return;
+        const want = seg.map(() => []); free.forEach((x, i) => want[i % seg.length].push(x));
+        seg.forEach((x, i) => {
+          if (want[i].length === x.helpers.length && want[i].every(y => x.helpers.includes(y))) return;
+          x.helpers = want[i];
+          const ports = want[i].map(y => { const c = new MessageChannel(); y.wk.postMessage({ serve: c.port1 }, [c.port1]); return c.port2; });
+          x.wk.postMessage({ helpers: ports }, ports);
+        });
+      };
+      let thief = null;
+      const feed = x => { // a worker ran out of work
+        x.role = 'free';
+        if (busy().length < nSeg && pool.length) { pool.sort((a, b) => (b[1] - b[0]) - (a[1] - a[0])); startSeg(x, pool.shift()); }
+        else if (busy().length < nSeg && !thief && busy().length) {
+          const vic = busy().reduce((a, b) => left(b) > left(a) ? b : a);
+          if (left(vic) > 3 * keyEvery) { thief = x; vic.wk.postMessage({ split: true }); return; }
+        }
+        link();
+      };
+      const setSeg = n => { // change how many segments run
+        nSeg = n;
+        busy().sort((a, b) => left(a) - left(b)).slice(0, Math.max(0, busy().length - n)).forEach(x => x.wk.postMessage({ retire: true }));
+        ws.filter(x => x.role === 'free' && x !== thief).forEach(x => { if (busy().length < nSeg && pool.length) feed(x); });
+        link();
+      };
+
+      // speed tuning: measure, try half the segments, keep whatever is faster
+      let phase = saved || W < 2 || nSeg < 2 ? 'off' : 'warm', from = 0, t0 = 0, best = null;
+      const tune = () => {
+        if (phase === 'off') return;
+        if (phase === 'warm') { if (busy().length <= nSeg && busy().every(x => x.done > 0)) { phase = 'settle'; t0 = now(); } return; }
+        if (phase === 'settle') { if (now() - t0 > 0.3) { phase = 'measure'; t0 = now(); from = done; } return; }
+        const s = now() - t0, rate = (done - from) / s;
+        if (s < (best && rate < best.rate * 0.75 ? 0.4 : 0.9)) return; // clearly slower: stop trying early
+        trace += `${trace ? ', ' : ''}${nSeg} decoder(s) ${rate.toFixed(0)} fps`;
+        const keep = n => { try { const a = JSON.parse(localStorage.getItem(TUNE_KEY) || '{}'); a[tuneId] = n; localStorage.setItem(TUNE_KEY, JSON.stringify(a)); } catch {} phase = 'off'; };
+        if (!best || rate > best.rate * 1.05) {
+          best = { n: nSeg, rate };
+          if (nSeg === 1) return keep(1);
+          if ((total - done) / rate < 6) { phase = 'off'; return; } // too short to be worth trying
+          phase = 'warm'; setSeg(Math.ceil(nSeg / 2));
+        } else { const n = best.n; keep(n); setSeg(n); }
+      };
+      poll = setInterval(() => { if (cancelled) reject(new Error('cancelled')); else tune(); }, 50);
+
+      const init = { file: fileObj, samples, ts, cfg, w, h, rot, fps, start, total, keyEvery, tol, rgb, lz4: useLz4, wasm, pre };
       for (let k = 0; k < W; k++) {
-        const f0 = cuts[k] * keyEvery, f1 = Math.min(total, cuts[k + 1] * keyEvery);
-        const out = slice(start + f0 / fps, start + f1 / fps + 0.5);
-        const wk = new Worker(url); workers.push(wk);
-        wk.onerror = e => reject(new Error(e.message || 'worker error'));
-        wk.onmessage = e => {
+        const x = { wk: new Worker(url), role: 'free', helpers: [], done: 0 }; ws.push(x);
+        x.wk.onerror = e => reject(new Error(e.message || 'worker error'));
+        x.wk.onmessage = e => {
           const r = e.data;
           if (r.error) return reject(new Error(r.error));
-          if (r.pick) return workers.forEach(x => x.postMessage({ pick: r.pick }));
-          if (r.done) {
-            enc = r.enc; way = r.way; for (const i in T) T[i] += r.T[i] / 1000;
-            if (++finished === W) resolve();
-            return;
+          if (r.st) { st = r.st; x.done += r.prog; done += r.prog; for (const i in T) T[i] += r.T[i]; onProgress(done / total); return; }
+          if (r.split !== undefined) {
+            const y = thief; thief = null;
+            if (r.split) { x.f1 = r.split[0]; if (y) startSeg(y, r.split); else pool.push(r.split); }
+            return link();
           }
+          if (r.idle) { if (r.rest) pool.push(r.rest); return feed(x); }
           pending.set(r.block, { blob: new Blob(r.frames), lens: r.frames.map(f => f.byteLength), raws: r.raws });
-          doneFrames += r.raws.length; assemble(); onProgress(doneFrames / total);
+          assemble(); if (nextBlock === nBlocks) resolve();
         };
-        wk.postMessage({ file: fileObj, samples: out, ts, cfg, w, h, rot, fps, start, f0, f1, keyEvery, tol, rgb, lz4: useLz4, wasm: wasmBytes, probe: k === 0 });
+        x.wk.postMessage({ init });
       }
+      for (let k = 0; k < nSeg; k++) startSeg(ws[k], [cuts[k] * keyEvery, Math.min(total, cuts[k + 1] * keyEvery)]);
+      link();
     });
-  } finally { clearInterval(poll); workers.forEach(x => x.terminate()); URL.revokeObjectURL(url); }
-  if (nextBlock !== nBlocks) throw new Error('missing blocks');
+  } finally { clearInterval(poll); ws.forEach(x => x.wk.terminate()); URL.revokeObjectURL(url); }
   if (partBytes > 0 || !parts.length) closePart(total);
-  return { parts, offsets, bytes, width: w, height: h, count: total, keyEvery, maxRaw, lz4: useLz4, rgb, raw: w * h * 4 * total, how: `WebCodecs, ${W} worker(s), ${enc} encode, ${way} scale\nCPU seconds: decode wait ${T.dec.toFixed(1)}, scale ${T.draw.toFixed(1)}, encode ${T.enc.toFixed(1)}` };
+  const ms = st ? ['canvas', 'yuv', 'gpu'].map(x => `${x} ${st.ms[x] ? st.ms[x].toFixed(1) + ' ms' : 'n/a'}${st.ok[x] ? '' : ' (off)'}`).join(', ') : '';
+  return { parts, offsets, bytes, width: w, height: h, count: total, keyEvery, maxRaw, lz4: useLz4, rgb, raw: w * h * 4 * total,
+    how: `WebCodecs ${cfg.codec}, ${W} workers, ${nSeg} decoder(s), ${st && st.way} scale\n${trace ? 'Tuning: ' + trace + '\n' : ''}Scale: ${ms}\nDecoded ${T.decoded} frames, video has ${samples.length}, ${keys.length} keyframes\nCPU seconds: decode wait ${(T.dec / 1000).toFixed(1)}, encode ${(T.enc / 1000).toFixed(1)}` };
 }
 
 async function extractFrames(onProgress) {
-  let dm = null;
+  let dm = null, tries = '';
   if (hasWC()) {
     try { dm = await demux(fileObj); }
-    catch (e) { if (cancelled) throw new Error('cancelled'); console.warn('demux:', e.message); }
+    catch (e) { if (cancelled) throw new Error('cancelled'); console.warn('demux:', e.message); tries = `\nCould not read the video directly: ${e.message}`; }
   }
   // the parallel path needs WebCodecs and OffscreenCanvas inside workers (not on iOS < 16.4)
   if (dm && hasOC()) {
-    const most = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
-    for (const W of most > 2 ? [most, 2] : [most]) { // some phones only allow a few decoders at once
-      try { return await extractFramesParallel(dm, W, onProgress); }
+    const W = Math.max(2, Math.min(4, (navigator.hardwareConcurrency || 4) - 1));
+    for (const [n, seg] of [[W, W], [2, 1]]) { // some phones only allow a few decoders at once
+      try { const r = await extractFramesParallel(dm, n, seg, onProgress); r.how += tries; return r; }
       catch (e) {
         if (cancelled || e.message === 'cancelled') throw new Error('cancelled');
-        console.warn(`parallel path failed with ${W} worker(s):`, e.message);
+        console.warn(`parallel path failed with ${n} worker(s):`, e.message); tries += `\nRetried after: ${e.message}`;
       }
     }
   }
-  return extractFramesSerial(dm, onProgress);
+  const r = await extractFramesSerial(dm, onProgress); r.how += tries; return r;
 }
 
 async function extractFramesSerial(dm, onProgress) {
@@ -1187,10 +1321,10 @@ $('go').addEventListener('click', async () => {
       const left = p > 0.03 ? ` · ${Math.ceil(secs() * (1 - p) / p)}s left` : '';
       log(`${Math.min(total, Math.round(p * total))} / ${total} frames${left}`);
     });
-    const tFrames = secs();
+    const tFrames = secs(); let tAudio = 0, tZip = 0;
 
     let audio = null;
-    if (wantAudio) { log('Encoding MP3…'); $('bar').removeAttribute('value'); audio = await (audioP || extractMp3()); }
+    if (wantAudio) { log('Encoding MP3…'); $('bar').removeAttribute('value'); audio = await (audioP || extractMp3()); tAudio = secs() - tFrames; }
     if (cancelled) throw new Error('cancelled');
 
     const one = fr.parts.length === 1;
@@ -1208,11 +1342,11 @@ $('go').addEventListener('click', async () => {
     files.push({ name: 'meta.json', blob: new Blob([JSON.stringify(meta)], { type: 'application/json' }) });
     if ($('zip').checked) {
       log('Making ZIP…'); $('bar').removeAttribute('value');
-      addDl(await makeZip(files), 'video-data.zip', true);
+      const t1 = secs(); addDl(await makeZip(files), 'video-data.zip', true); tZip = secs() - t1;
     }
     files.forEach(f => addDl(f.blob, f.name));
     $('outBox').open = !$('zip').checked;
-    $('more').textContent = `${fr.width}×${fr.height}, ${fr.count} frames, ${fr.parts.length} part(s)\nFrames took ${tFrames.toFixed(1)}s (${(fr.count / tFrames).toFixed(0)} fps)\n${fr.how}\nVideo ${mb(fr.bytes)}, raw ${mb(fr.raw)} (${(fr.raw / Math.max(1, fr.bytes)).toFixed(1)}x smaller)`;
+    $('more').textContent = `Source ${v.videoWidth}×${v.videoHeight}, ${v.duration.toFixed(1)}s, ${mb(fileObj.size)}\nOutput ${fr.width}×${fr.height}, ${fr.count} frames, ${fr.parts.length} part(s)\nFrames took ${tFrames.toFixed(1)}s (${(fr.count / tFrames).toFixed(0)} fps), waiting for MP3 ${tAudio.toFixed(1)}s, ZIP ${tZip.toFixed(1)}s\n${fr.how}\nVideo ${mb(fr.bytes)}, raw ${mb(fr.raw)} (${(fr.raw / Math.max(1, fr.bytes)).toFixed(1)}x smaller)\n${navigator.hardwareConcurrency} cores, ${navigator.userAgent}`;
     log(`Done in ${secs().toFixed(1)}s` + (wantAudio && !audio ? ' · no audio track found' : ''));
     $('res').hidden = false; $('res').scrollIntoView({ block: 'center' });
   } catch (e) {
@@ -1222,6 +1356,10 @@ $('go').addEventListener('click', async () => {
     if (lock) lock.release().catch(() => {});
     $('form').disabled = false; $('go').hidden = false; $('stop').hidden = true; $('bar').hidden = true;
   }
+});
+$('copy').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText($('more').textContent); $('copy').textContent = 'Copied'; } catch { getSelection().selectAllChildren($('more')); $('copy').textContent = 'Selected, copy it now'; }
+  setTimeout(() => { $('copy').textContent = 'Copy details'; }, 2000);
 });
 $('stop').addEventListener('click', () => { cancelled = true; $('stop').disabled = true; log('Cancelling…'); });
 estimate();
